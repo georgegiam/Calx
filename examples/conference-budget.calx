@@ -1,0 +1,42 @@
+# Conference budget: two linked lists, totals, and spending month by month
+model "Conference budget"
+timeline monthly from 2027-01 to 2027-12
+
+table conferences(name, date, budget_source, budget):
+  row("Fintech Forum", 16 Mar 2027, "Marketing", £4,000)
+  row("Data Summit",   08 Jun 2027, "R&D",       £3,500)
+  row("Retail Expo",   05 Oct 2027, "Sales",     £6,000)
+
+  spent = SUM(expenses.amount where conference = name)
+  left  = budget − spent
+
+table expenses(date, conference, category, description, amount, receipt):
+  row(20 Jan 2027, "Fintech Forum", "Tickets", "2 delegate passes", £1,800, yes)
+  row(15 Mar 2027, "Fintech Forum", "Hotel",   "2 rooms, 2 nights", £960,   yes)
+  row(17 Mar 2027, "Fintech Forum", "Meals",   "Client dinner",     £420,   yes)
+  row(10 Feb 2027, "Data Summit",   "Tickets", "2 passes",          £1,500, yes)
+  row(02 May 2027, "Data Summit",   "Travel",  "Return flights",    £640,   yes)
+  row(07 Jun 2027, "Data Summit",   "Hotel",   "3 nights",          £1,100, yes)
+  row(01 Apr 2027, "Retail Expo",   "Booth",   "Booth deposit",     £2,500, yes)
+
+summary:
+  total_budget    = SUM(conferences.budget)
+  total_spent     = SUM(expenses.amount)
+  total_left      = total_budget − total_spent
+  marketing_spent = SUM(conferences.spent where budget_source = "Marketing")
+  hotel_spent     = SUM(expenses.amount where category = "Hotel")
+
+each month:
+  month_spent  = SUM(expenses.amount where SAMEMONTH(date, this_month))
+  spent_so_far = previous(spent_so_far, 0) + month_spent
+
+checks:
+  conferences: left >= 0              "Each conference stays within its budget"
+  expenses:    receipt                "Every expense has a receipt"
+  spent_so_far <= total_budget        "We never spend more than the whole budget"
+
+format:
+  conferences.name:                bold
+  conferences where left < £500:   fill light yellow
+  conferences where left < 0:      red, fill light red
+  total_left:                      bold, underline

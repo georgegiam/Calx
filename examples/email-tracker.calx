@@ -1,0 +1,25 @@
+# Email tracker: a list with dates, yes/no and empty values. No timeline.
+model "Email tracker"
+
+table emails(recipient, subject, sent, read, replied_on):
+  row("Acme Ltd", "Partnership idea",  03 Feb 2027, yes, 05 Feb 2027)
+  row("Globex",   "Price list",        03 Feb 2027, yes, blank)
+  row("Initech",  "Meeting follow-up", 10 Feb 2027, no,  blank)
+  row("Umbrella", "Intro",             blank,       no,  blank)
+
+  days_to_reply = replied_on − sent
+
+summary:
+  emails_sent  = COUNT(emails where sent <> blank)
+  emails_read  = COUNT(emails where read)
+  replies      = COUNT(emails where replied_on <> blank)
+  reply_rate   = replies / emails_sent
+  fastest_days = MIN(emails.days_to_reply)
+
+checks:
+  emails: not read or sent <> blank   "An email that was read must have been sent"
+
+format:
+  emails.recipient:          bold
+  emails where replied_on <> blank: fill light green
+  emails where sent = blank: grey, italic

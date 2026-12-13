@@ -1,0 +1,26 @@
+# SaaS forecast with monthly churn
+model "SaaS forecast"
+timeline monthly from 2027-01 to 2029-12
+
+inputs:
+  start_subscribers = 500 subscribers
+  base_signups      = 80 signups
+  signup_growth     = 3% a month
+  churn             = 4% a month
+  price             = $49 per seat
+  hosting           = $3 per subscriber
+  salaries          = $18,000 per month
+  start_cash        = $250,000
+
+each month:
+  signups     = base_signups × (1 + signup_growth) ^ (month_number − 1)
+  churned     = previous(subscribers, start_subscribers) × churn
+  subscribers = previous(subscribers, start_subscribers) − churned + signups
+  mrr         = subscribers × price
+  costs       = SUM(subscribers × hosting, salaries)
+  profit      = mrr − costs
+  cash        = previous(cash, start_cash) + profit
+
+checks:
+  cash > 0                                                 "We must not run out of money"
+  subscribers >= previous(subscribers, start_subscribers)  "The subscriber base never shrinks"

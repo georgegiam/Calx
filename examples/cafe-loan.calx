@@ -1,0 +1,30 @@
+# Café opening plan: a £50,000 bank loan repaid over five years
+model "Café with a loan"
+timeline monthly from 2027-01 to 2031-12
+
+inputs:
+  loan            = £50,000
+  annual_rate     = 5% a year
+  term            = 60 months
+  repayment       = PMT(annual_rate / 12, term, loan)
+  fit_out         = £30,000
+  start_cash      = loan − fit_out
+  start_customers = 1,200 customers
+  growth          = 2% a month
+  avg_spend       = £8.50 per customer
+  food_cost       = 30%
+  rent            = £2,500 per month
+  wages           = £6,000 per month
+
+each month:
+  customers = MIN(previous(customers, start_customers) × (1 + growth), 2,500)
+  revenue   = customers × avg_spend
+  costs     = revenue × food_cost + rent + wages
+  interest  = previous(balance, loan) × annual_rate / 12
+  balance   = previous(balance, loan) + interest + repayment
+  cash      = previous(cash, start_cash) + revenue − costs + repayment
+
+checks:
+  cash > 0                                        "We must not run out of money"
+  ROUND(balance, 2) >= 0                          "We never overpay the loan"
+  month_number < term or ROUND(balance, 2) = 0    "The loan is repaid by the end of the term"

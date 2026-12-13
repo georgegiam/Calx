@@ -1,0 +1,22 @@
+# Coffee subscription forecast
+model "Coffee subscription"
+timeline monthly from 2027-01 to 2028-12
+
+inputs:
+  start_customers = 200 customers
+  growth          = 5%
+  price           = £15 per box
+  coffee_cost     = £6 per box
+  rent            = £2,000 per month
+  start_cash      = £10,000
+
+each month:
+  customers = previous(customers, start_customers) × (1 + growth)
+  revenue   = customers × price
+  costs     = customers × coffee_cost + rent
+  profit    = revenue − costs
+  cash      = previous(cash, start_cash) + profit
+
+checks:
+  cash > 0                                "We must not run out of money"
+  OR(month_number <= 6, profit > 0)       "Profitable from month 7"

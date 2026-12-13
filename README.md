@@ -1,0 +1,115 @@
+# Calx
+
+**Calx** is a small, readable language for the jobs people use spreadsheets for: lists and trackers, budgets, forecasts and cash plans. You write them as text instead of cell formulas like `=B4*C2`.
+
+You write what each number *means*. Calx works everything out, checks that the units make sense (you can't add customers to pounds), and explains any problem in plain English.
+
+A list with totals:
+
+```
+model "Office expenses"
+
+table expenses(item, category, cost):
+  row("Rent", "Premises", £1,500)
+  row("Wages", "Staff", £4,000)
+  row("Software", "Tools", £300)
+
+summary:
+  total       = SUM(expenses.cost)
+  staff_costs = SUM(expenses.cost where category = "Staff")
+```
+
+A forecast that changes month by month:
+
+```
+model "Coffee subscription"
+timeline monthly from 2027-01 to 2028-12
+
+inputs:
+  start_customers = 200 customers
+  price           = £15 per box
+
+each month:
+  customers = previous(customers, start_customers) × 1.05
+  revenue   = customers × price
+
+checks:
+  revenue > 0   "We should be selling something"
+```
+
+Calx files end in `.calx`. The name comes from the Latin *calx*, a small stone used for counting, which is also where the word "calculate" comes from.
+
+## Try it
+
+You need [Node.js](https://nodejs.org) 20 or later. Calx isn't on npm yet, so install it from GitHub:
+
+```sh
+npm install -g github:georgegiam/Calx
+```
+
+Then work out a model:
+
+```sh
+calx run budget.calx          # print every value, table, month and check
+calx run budget.calx --json   # the same, as JSON
+calx check budget.calx        # only problems and checks; exit code 1 if any fail
+```
+
+`calx check` works well in CI: it fails the build when a model has errors or a check doesn't hold.
+
+When something is wrong, Calx points at it:
+
+```
+budget.calx:9:13: error: Can't add money (`price`) to a plain number (`cups`). Did you mean × ?
+  revenue = price + cups
+            ^^^^^^^^^^^^
+```
+
+## Use it from JavaScript or TypeScript
+
+```ts
+import { compile, formatValue } from 'calx-lang'
+
+const { diagnostics, result } = compile(source)
+
+for (const d of diagnostics) console.log(`line ${d.line}: ${d.message}`)
+
+if (result) {
+  for (const value of result.summary) {
+    console.log(value.name, formatValue(value.value, value.unit).text)
+  }
+}
+```
+
+`compile` returns:
+
+- **`diagnostics`**: every problem, with its line, column, severity (`error` or `warning`) and a plain-English message.
+- **`result`**: when there are no errors, everything the model works out: `inputs`, `tables`, `summary`, monthly `series`, `checks` and `formats`.
+
+Calx has no runtime dependencies and doesn't touch the DOM, so it runs in Node.js and in the browser.
+
+## The language
+
+- [Version 1](docs/language-v1.md): the basics, units, functions, and numbers that change month by month.
+- [Version 2](docs/language-v2.md): tables, text and dates.
+- [Formatting](docs/formatting.md): bold, colours and conditional highlighting.
+
+The [examples](examples/) folder has complete models: a coffee subscription, a café with a bank loan, SaaS churn, a conference budget and an email tracker.
+
+## Built with Calx
+
+- **Modelor**: an app for writing Calx models side by side with a live spreadsheet, with AI help and Excel export.
+
+## Developing
+
+```sh
+npm install
+npm test               # run the tests
+npm run typecheck      # check the types
+npm run calx -- run examples/cafe-loan.calx   # run the command from source
+npm run build          # compile to dist/
+```
+
+## License
+
+[MIT](LICENSE)

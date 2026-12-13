@@ -1,0 +1,49 @@
+{
+  "name": "calx-lang",
+  "version": "0.1.0",
+  "description": "Calx: a small, readable language for spreadsheet jobs (lists, trackers, budgets, forecasts) written as text instead of cell formulas.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/georgegiam/Calx.git"
+  },
+  "keywords": [
+    "calx",
+    "language",
+    "spreadsheet",
+    "budget",
+    "forecast",
+    "financial-model"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "calx": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "examples"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "calx": "node src/bin.ts",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

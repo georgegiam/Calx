@@ -1,0 +1,509 @@
+// Calculates every value and tests every check (spec §5, §6, §10 "When are
+// results shown?", and the v2 design docs/language-v2-design.md §3–§9). A
+// plain walk over the syntax tree: the tree is left as written so a later
+// version can turn the same tree into Excel formulas.
+//
+// Inputs are worked out first. Table cells and summary values are worked out
+// when something first needs them and then kept, so they may use each other
+// in any order the checker allowed. Monthly values are worked out month by
+// month, as in version 1.
+//
+// Numbers are plain JS numbers and are never rounded here, only when shown.
+// Division by zero leaves the cell failed (`null`); every cell that uses a
+// failed cell fails too, and the error is reported once per line. A blank
+// table cell is `undefined`: it counts as 0 in arithmetic, like Excel, and is
+// skipped by SUM, AVERAGE, MIN and MAX. A blank date stays blank: anything
+// worked out from it is blank too (v2 design "Empty cells").
+//
+// Dates are numbers: days since 1 January 1970.
+
+import type { CellLiteral, Expr, Program, Span, TableDef, YearMonth } from './ast.ts'
+import { type Analysis, columnId, isTableCall, tableArgument } from './checker.ts'
+import { lookupFunction, type Value } from './functions.ts'
+import { dateParts, dateText, dayNumber } from './lexer.ts'
+import type {
+  CellValue,
+  CheckResult,
+  FormatResult,
+  Diagnostic,
+  FailedRow,
+  InputResult,
+  ModelResult,
+  SeriesResult,
+  TableResult,
+  Unit,
+} from './types.ts'
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+]
+
+const pad = (month: number): string => String(month).padStart(2, '0')
+
+/** Every month from `start` to `end`, both included, as `YYYY-MM`. */
+export function monthsBetween(start: YearMonth, end: YearMonth): string[] {
+  const months: string[] = []
+  let { year, month } = start
+  while (year < end.year || (year === end.year && month <= end.month)) {
+    months.push(`${year}-${pad(month)}`)
+    month++
+    if (month > 12) {
+      month = 1
+      year++
+    }
+  }
+  return months
+}
+
+/** `2027-03` → `March 2027`. */
+function monthLabel(yearMonth: string): string {
+  const [year, month] = yearMonth.split('-')
+  return `${MONTH_NAMES[Number(month) - 1]} ${year}`
+}
+
+export interface EvaluateOptions {
+  /** The day `TODAY()` gives. Defaults to the computer's date. */
+  today?: Date
+}
+
+/** A local date's day number, ignoring the time of day. */
+const localDay = (date: Date): number => dayNumber(date.getFullYear(), date.getMonth() + 1, date.getDate())!
+
+/** `2027-03-16`. */
+function isoDate(days: number): string {
+  const { year, month, day } = dateParts(days)
+  return `${year}-${pad(month)}-${pad(day)}`
+}
+
+export interface Evaluation {
+  result: ModelResult
+  /** Runtime errors (division by zero), unsorted. */
+  diagnostics: Diagnostic[]
+}
+
+/** A row of a table. */
+interface RowAt {
+  table: string
+  /** 0 for the first row. */
+  index: number
+}
+
+/** What an expression is being worked out for. */
+interface Context {
+  /** The month's index (0 for the first), for monthly values and checks. */
+  month?: number
+  /** The row being worked out, for calculated columns and row checks. */
+  row?: RowAt
+  /** The row a `where` is testing; its columns come first. */
+  whereRow?: RowAt
+}
+
+function literalValue(value: CellLiteral): CellValue {
+  switch (value.kind) {
+    case 'number':
+    case 'money':
+    case 'date':
+    case 'bool':
+    case 'text':
+      return value.value
+    case 'blank':
+      return undefined
+  }
+}
+
+/** A blank counts as 0 in arithmetic. */
+const num = (v: CellValue): number => (v === undefined ? 0 : (v as number))
+
+/** What `previous(x)` gives in the first month or row when no start is given. */
+function zeroFor(unit: Unit | undefined): CellValue {
+  if (unit?.kind === 'bool') return false
+  if (unit?.kind === 'text') return ''
+  return 0
+}
+
+/** A check fails where it is false or blank; a failed cell (`null`) was already reported. */
+const fails = (v: CellValue): boolean => v === false || v === undefined
+
+/**
+ * Calculates the model. Expects a program the checker passed with no errors:
+ * names resolve, the orders have every value, units are known.
+ */
+export function evaluate(program: Program, analysis: Analysis, options: EvaluateOptions = {}): Evaluation {
+  const { names, columns, refs, order, units, dateExprs } = analysis
+  const months = program.timeline ? monthsBetween(program.timeline.start, program.timeline.end) : []
+  const today = localDay(options.today ?? new Date())
+  /** The first day of each month, for `this_month`. */
+  const monthStarts = months.map((m) => dayNumber(Number(m.slice(0, 4)), Number(m.slice(5)), 1)!)
+  /** A blank on a date side of an operator: the result is blank too. */
+  const blankDate = (value: CellValue, expr: Expr): boolean => value === undefined && dateExprs.has(expr)
+  const diagnostics: Diagnostic[] = []
+  const reportedLines = new Set<number>()
+
+  const reportOnce = (span: Span, message: string): void => {
+    if (reportedLines.has(span.line)) return
+    reportedLines.add(span.line)
+    diagnostics.push({ line: span.line, column: span.column, endColumn: span.endColumn, severity: 'error', message })
+  }
+
+  /** Reports division by zero on this line unless the line already has one. */
+  const divisionByZero = (span: Span, context: Context): void => {
+    let where = ''
+    if (context.month !== undefined) where = ` in ${monthLabel(months[context.month])} (month ${context.month + 1})`
+    else if (context.row) where = ` in row ${context.row.index + 1} of \`${context.row.table}\``
+    reportOnce(span, `Division by zero${where}.`)
+  }
+
+  // Tables: typed cells straight from the source; calculated cells on demand.
+  const tables = new Map<string, TableDef>()
+  for (const [name, info] of names) if (info.kind === 'table') tables.set(name, info.table)
+  const typed = new Map<string, CellValue[]>()
+  for (const table of tables.values()) {
+    table.columns.forEach((column, i) => {
+      typed.set(columnId(table.name, column.name), table.rows.map((row) => literalValue(row.cells[i].value)))
+    })
+  }
+  const calculated = new Map<string, Map<number, CellValue>>()
+
+  const cell = (table: string, column: string, index: number): CellValue => {
+    const id = columnId(table, column)
+    const values = typed.get(id)
+    if (values) return values[index]
+    const info = columns.get(table)!.get(column)!
+    if (info.kind !== 'calc') throw new Error(`No values for ${id}.`)
+    let memo = calculated.get(id)
+    if (!memo) {
+      memo = new Map()
+      calculated.set(id, memo)
+    }
+    if (!memo.has(index)) memo.set(index, calc(info.definition.value, { row: { table, index } }))
+    return memo.get(index)
+  }
+
+  const inputs = new Map<string, CellValue>()
+  const summary = new Map<string, CellValue>()
+  const series = new Map<string, CellValue[]>()
+  for (const name of order.monthlyOrder) series.set(name, new Array<CellValue>(months.length).fill(null))
+
+  const global = (name: string, context: Context): CellValue => {
+    const info = names.get(name)!
+    switch (info.kind) {
+      case 'input':
+        return inputs.get(name)
+      case 'summary':
+        if (!summary.has(name)) summary.set(name, calc(info.definition.value, {}))
+        return summary.get(name)
+      case 'monthly':
+        return series.get(name)![context.month!]
+      case 'table':
+        throw new Error(`${name} is a table.`)
+    }
+  }
+
+  /** `SUM(expenses.amount where …)`, `COUNT(expenses)` and the like. */
+  const tableCall = (name: string, arg: Expr, span: Span, context: Context): CellValue => {
+    const ref = tableArgument(arg, names)!
+    const table = ref.table.name
+    const rows = tables.get(table)!.rows.length
+    const picked: number[] = []
+    for (let index = 0; index < rows; index++) {
+      if (!ref.where) {
+        picked.push(index)
+        continue
+      }
+      const keep = calc(ref.where, { ...context, whereRow: { table, index } })
+      if (keep === null) return null
+      if (keep === true) picked.push(index)
+    }
+    if (name === 'COUNT') return picked.length
+
+    const values = picked.map((index) => cell(table, ref.column!.name, index))
+    if (values.some((v) => v === null)) return null
+    const numbers = values.filter((v) => v !== undefined) as number[]
+    switch (name) {
+      case 'SUM':
+        return numbers.reduce((total, x) => total + x, 0)
+      case 'MIN':
+        return numbers.length === 0 ? 0 : Math.min(...numbers)
+      case 'MAX':
+        return numbers.length === 0 ? 0 : Math.max(...numbers)
+      case 'AVERAGE':
+        if (numbers.length === 0) {
+          reportOnce(span, `\`AVERAGE\` has no values to average${ref.where ? ': no rows match the `where`' : ''}.`)
+          return null
+        }
+        return numbers.reduce((total, x) => total + x, 0) / numbers.length
+      default:
+        throw new Error(`${name} doesn't work on tables.`)
+    }
+  }
+
+  const calc = (expr: Expr, context: Context): CellValue => {
+    switch (expr.kind) {
+      case 'number':
+      case 'money':
+      case 'date':
+      case 'text':
+      case 'bool':
+        return expr.value
+      case 'blank':
+        return undefined
+      case 'this_month':
+        return monthStarts[context.month!]
+      case 'name': {
+        const ref = refs.get(expr)!
+        if (ref.kind === 'global') return global(ref.name, context)
+        const row = context.whereRow?.table === ref.table ? context.whereRow : context.row!
+        return cell(ref.table, ref.column, row.index)
+      }
+      case 'month_number':
+        return context.month! + 1
+      case 'row_number':
+        return context.row!.index + 1
+      case 'tableref':
+        throw new Error('A table reference outside SUM, COUNT, … should not pass the checker.')
+      case 'previous': {
+        const ref = refs.get(expr.target)!
+        if (ref.kind === 'column') {
+          const index = context.row!.index
+          if (index > 0) return cell(ref.table, ref.column, index - 1)
+        } else {
+          const m = context.month!
+          if (m > 0) return series.get(ref.name)![m - 1]
+        }
+        if (expr.start) return calc(expr.start, context)
+        // The 0 takes the unit of the value; for true/false that is false.
+        const id = ref.kind === 'column' ? columnId(ref.table, ref.column) : ref.name
+        return zeroFor(units.get(id))
+      }
+      case 'call': {
+        if (isTableCall(expr, names)) return tableCall(expr.name, expr.args[0], expr.span, context)
+        if (expr.name === 'IF') {
+          // Only the branch picked is worked out, as in Excel, so
+          // `IF(x = 0, 0, 10 / x)` is safe. A blank condition counts as false.
+          const [condition, then, otherwise] = expr.args
+          const picked = calc(condition, context)
+          if (picked === null) return null
+          return calc(picked === true ? then : otherwise, context)
+        }
+        if (expr.name === 'TODAY') return today
+        const args = expr.args.map((arg) => calc(arg, context))
+        if (args.some((a) => a === null)) return null
+        const fn = lookupFunction(expr.name)!
+        if (fn.blankGivesBlank && args.some((a) => a === undefined)) return undefined
+        const logical = expr.name === 'AND' || expr.name === 'OR' || expr.name === 'NOT'
+        const filled = args.map((a) => (a === undefined ? (logical ? false : 0) : a))
+        return fn.evaluate(filled as Value[])
+      }
+      case 'unary': {
+        const operand = calc(expr.operand, context)
+        if (operand === null) return null
+        return expr.op === 'not' ? operand !== true : -num(operand)
+      }
+      case 'arithmetic': {
+        // Both sides are worked out even if one is empty, so a division by
+        // zero on the other side is still reported.
+        const left = calc(expr.left, context)
+        const right = calc(expr.right, context)
+        if (left === null || right === null) return null
+        if (blankDate(left, expr.left) || blankDate(right, expr.right)) return undefined
+        const l = num(left)
+        const r = num(right)
+        switch (expr.op) {
+          case 'add':
+            return l + r
+          case 'subtract':
+            return l - r
+          case 'multiply':
+            return l * r
+          case 'divide':
+            if (r === 0) {
+              divisionByZero(expr.span, context)
+              return null
+            }
+            return l / r
+          case 'power':
+            return l ** r
+        }
+      }
+      case 'compare': {
+        const left = calc(expr.left, context)
+        const right = calc(expr.right, context)
+        if (left === null || right === null) return null
+        if (expr.op === 'eq' || expr.op === 'ne') {
+          // Blank equals only blank; text ignores upper and lower case.
+          let same: boolean
+          if (left === undefined || right === undefined) same = left === right
+          else if (typeof left === 'string' && typeof right === 'string') same = left.toLowerCase() === right.toLowerCase()
+          else same = left === right
+          return expr.op === 'eq' ? same : !same
+        }
+        // The checker allows only `=` and `<>` on true/false values and text.
+        // A blank date isn't before or after anything.
+        if (blankDate(left, expr.left) || blankDate(right, expr.right)) return undefined
+        const l = num(left)
+        const r = num(right)
+        switch (expr.op) {
+          case 'gt':
+            return l > r
+          case 'lt':
+            return l < r
+          case 'ge':
+            return l >= r
+          case 'le':
+            return l <= r
+        }
+      }
+      case 'logical': {
+        // Both sides are worked out, as Excel's AND/OR do. A blank counts as false.
+        const left = calc(expr.left, context)
+        const right = calc(expr.right, context)
+        if (left === null || right === null) return null
+        return expr.op === 'and' ? left === true && right === true : left === true || right === true
+      }
+    }
+  }
+
+  // 1. Inputs, once, in dependency order.
+  for (const name of order.inputOrder) {
+    const info = names.get(name)!
+    if (info.kind !== 'table') inputs.set(name, calc(info.definition.value, {}))
+  }
+
+  // 2. Summary values and every table cell. Worked out in calculation order
+  // so a division by zero is reported where it first happens.
+  for (const id of order.staticOrder) {
+    const dot = id.indexOf('.')
+    if (dot === -1) {
+      global(id, {})
+      continue
+    }
+    const table = id.slice(0, dot)
+    const rows = tables.get(table)!.rows.length
+    for (let index = 0; index < rows; index++) cell(table, id.slice(dot + 1), index)
+  }
+
+  // 3. Monthly values, month by month, in calculation order; then that
+  // month's checks (spec §6). Without a timeline, checks are tested once.
+  const monthChecks = program.checks.filter((c) => !c.table)
+  const failedMonths = new Map(monthChecks.map((c) => [c, [] as string[]]))
+  const failedOnce = new Set<(typeof program.checks)[number]>()
+  if (program.timeline) {
+    for (let month = 0; month < months.length; month++) {
+      for (const name of order.monthlyOrder) {
+        series.get(name)![month] = calc(definition(name), { month })
+      }
+      for (const check of monthChecks) {
+        if (fails(calc(check.condition, { month }))) failedMonths.get(check)!.push(months[month])
+      }
+    }
+  } else {
+    for (const check of monthChecks) if (fails(calc(check.condition, {}))) failedOnce.add(check)
+  }
+
+  function definition(name: string): Expr {
+    const info = names.get(name)!
+    if (info.kind === 'table') throw new Error(`${name} is a table.`)
+    return info.definition.value
+  }
+
+  // 4. Row checks, on every row of their table.
+  const checkResults: CheckResult[] = program.checks.map((check) => {
+    const failedRows: FailedRow[] = []
+    if (check.table) {
+      const table = tables.get(check.table.name)!
+      const first = table.columns[0]?.name
+      for (let index = 0; index < table.rows.length; index++) {
+        if (!fails(calc(check.condition, { row: { table: table.name, index } }))) continue
+        const value = first === undefined ? undefined : cell(table.name, first, index)
+        const isDate = first !== undefined && units.get(columnId(table.name, first))?.kind === 'date'
+        const label = typeof value === 'number' && isDate ? dateText(value) : value
+        failedRows.push({ row: index + 1, ...(typeof label === 'string' && label !== '' && { label }) })
+      }
+    }
+    const months = failedMonths.get(check) ?? []
+    return {
+      message: check.message,
+      line: check.span.line,
+      passed: failedRows.length === 0 && months.length === 0 && !failedOnce.has(check),
+      failedMonths: months,
+      failedRows,
+    }
+  })
+
+  // 5. Formatting: which rows or months each `where` picks.
+  const formatResults: FormatResult[] = program.formats.map((rule) => {
+    const info = names.get(rule.target.name)!
+    let picked: boolean[] | undefined
+    if (rule.where) {
+      const where = rule.where
+      if (info.kind === 'table') {
+        const rows = tables.get(rule.target.name)!.rows.length
+        picked = Array.from({ length: rows }, (_, index) => !fails(calc(where, { row: { table: rule.target.name, index } })))
+      } else if (info.kind === 'monthly') {
+        picked = months.map((_, month) => !fails(calc(where, { month })))
+      } else {
+        picked = [!fails(calc(where, {}))]
+      }
+    }
+    return {
+      line: rule.span.line,
+      target: rule.target.name,
+      ...(rule.column && { column: rule.column.name }),
+      style: rule.style,
+      ...(picked && { picked }),
+    }
+  })
+
+  const valueResult = (definition: { name: string; nameSpan: Span }, value: CellValue): InputResult => ({
+    name: definition.name,
+    value,
+    unit: units.get(definition.name)!,
+    line: definition.nameSpan.line,
+  })
+  const inputResults = program.inputs.map((d) => valueResult(d, inputs.get(d.name)))
+  const summaryResults = program.summary.map((d) => valueResult(d, global(d.name, {})))
+  const seriesResults: SeriesResult[] = program.monthly.map((d) => ({
+    name: d.name,
+    values: series.get(d.name)!,
+    unit: units.get(d.name)!,
+    line: d.nameSpan.line,
+  }))
+  const tableResults: TableResult[] = [...tables.values()].map((table) => {
+    const shown = [
+      ...table.columns.map((c) => ({ name: c.name, calculated: false })),
+      ...table.calculated.map((d) => ({ name: d.name, calculated: true })),
+    ]
+    return {
+      name: table.name,
+      line: table.nameSpan.line,
+      columns: shown.map((c) => ({ ...c, unit: units.get(columnId(table.name, c.name))! })),
+      rows: table.rows.map((_, index) => shown.map((c) => cell(table.name, c.name, index))),
+    }
+  })
+
+  return {
+    result: {
+      name: program.name,
+      months,
+      inputs: inputResults,
+      tables: tableResults,
+      summary: summaryResults,
+      series: seriesResults,
+      checks: checkResults,
+      formats: formatResults,
+      ...(analysis.usesToday && { workedOutOn: isoDate(today) }),
+    },
+    diagnostics,
+  }
+}
