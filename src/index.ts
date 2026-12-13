@@ -27,9 +27,15 @@ export { dateText, dayNumber, monthNumber } from './lexer.ts'
 export { formatCell, formatDay, formatMonth, formatValue, type FormattedValue } from './format.ts'
 export { parse } from './parser.ts'
 export { analyse } from './checker.ts'
-export type { FormatRule, Program, Span, TableDef } from './ast.ts'
 export type { CellStyle } from './styles.ts'
-export { colourHex, COLOURS, HUES, mergeStyles, styleText } from './styles.ts'
+export { colourHex, COLOURS, HUES, isPlain, mergeStyles, styleText } from './styles.ts'
+
+// For tools that work on the syntax tree, such as editors and exporters:
+// the tree's types, what `analyse` finds, and `evaluate` on its own.
+export type * from './ast.ts'
+export { columnId, isTableCall, refId, tableArgument, type Analysis, type NameInfo, type NameTable, type Ref } from './checker.ts'
+export { evaluate, type Evaluation } from './evaluator.ts'
+export { dateParts } from './lexer.ts'
 
 /** Checks and works out a model. `options.today` sets the day `TODAY()` gives (for tests). */
 export function compile(source: string, options: EvaluateOptions = {}): CompileOutput {

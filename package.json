@@ -1,6 +1,6 @@
 {
   "name": "calx-lang",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Calx: a small, readable language for spreadsheet jobs (lists, trackers, budgets, forecasts) written as text instead of cell formulas.",
   "license": "Apache-2.0",
   "type": "module",
