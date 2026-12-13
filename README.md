@@ -112,4 +112,4 @@ npm run build          # compile to dist/
 
 ## License
 
-[MIT](LICENSE)
+[Apache License 2.0](LICENSE). You can use, change and share Calx freely, including in commercial products. See [NOTICE](NOTICE) for the copyright and the project name.

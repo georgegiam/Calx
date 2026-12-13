@@ -2,7 +2,7 @@
   "name": "calx-lang",
   "version": "0.1.0",
   "description": "Calx: a small, readable language for spreadsheet jobs (lists, trackers, budgets, forecasts) written as text instead of cell formulas.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "repository": {
     "type": "git",
@@ -28,7 +28,8 @@
   "files": [
     "dist",
     "docs",
-    "examples"
+    "examples",
+    "NOTICE"
   ],
   "engines": {
     "node": ">=20"
