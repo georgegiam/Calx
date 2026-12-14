@@ -30,6 +30,7 @@ import type {
   InputResult,
   ModelResult,
   SeriesResult,
+  Severity,
   TableResult,
   Unit,
 } from './types.ts'
@@ -148,20 +149,27 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
   /** A blank on a date side of an operator: the result is blank too. */
   const blankDate = (value: CellValue, expr: Expr): boolean => value === undefined && dateExprs.has(expr)
   const diagnostics: Diagnostic[] = []
-  const reportedLines = new Set<number>()
+  // Errors and warnings are counted apart, so a warning never hides an error on its line.
+  const reportedLines = { error: new Set<number>(), warning: new Set<number>() }
 
-  const reportOnce = (span: Span, message: string): void => {
-    if (reportedLines.has(span.line)) return
-    reportedLines.add(span.line)
-    diagnostics.push({ line: span.line, column: span.column, endColumn: span.endColumn, severity: 'error', message })
+  /** Reports on this line unless the line already has a message of this severity. */
+  const reportOnce = (span: Span, message: string, severity: Severity = 'error'): void => {
+    const seen = reportedLines[severity]
+    if (seen.has(span.line)) return
+    seen.add(span.line)
+    diagnostics.push({ line: span.line, column: span.column, endColumn: span.endColumn, severity, message })
+  }
+
+  /** " in March 2027 (month 3)", " in row 2 of `orders`", or nothing: where a value is worked out. */
+  const placeOf = (context: Context): string => {
+    if (context.month !== undefined) return ` in ${monthLabel(months[context.month])} (month ${context.month + 1})`
+    if (context.row) return ` in row ${context.row.index + 1} of \`${context.row.table}\``
+    return ''
   }
 
   /** Reports division by zero on this line unless the line already has one. */
   const divisionByZero = (span: Span, context: Context): void => {
-    let where = ''
-    if (context.month !== undefined) where = ` in ${monthLabel(months[context.month])} (month ${context.month + 1})`
-    else if (context.row) where = ` in row ${context.row.index + 1} of \`${context.row.table}\``
-    reportOnce(span, `Division by zero${where}.`)
+    reportOnce(span, `Division by zero${placeOf(context)}.`)
   }
 
   // Tables: typed cells straight from the source; calculated cells on demand.
@@ -210,21 +218,51 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
     }
   }
 
+  /** The rows of `table` its `where` keeps (all of them without one), or `null` if a condition failed. */
+  const pickRows = (table: string, where: Expr | undefined, context: Context): number[] | null => {
+    const rows = tables.get(table)!.rows.length
+    const picked: number[] = []
+    for (let index = 0; index < rows; index++) {
+      if (!where) {
+        picked.push(index)
+        continue
+      }
+      const keep = calc(where, { ...context, whereRow: { table, index } })
+      if (keep === null) return null
+      if (keep === true) picked.push(index)
+    }
+    return picked
+  }
+
+  /**
+   * `products.price where name = product`: the cell of the one row that
+   * matches. No match gives a blank and a warning; several fail the cell.
+   */
+  const lookup = (ref: Expr & { kind: 'tableref' }, context: Context): CellValue => {
+    const table = ref.table.name
+    const picked = pickRows(table, ref.where, context)
+    if (picked === null) return null
+    if (picked.length === 1) return cell(table, ref.column!.name, picked[0])
+    if (picked.length === 0) {
+      const place = placeOf(context)
+      reportOnce(ref.span, `No row of \`${table}\` matches${place}, so this is blank${place && ' there'}.`, 'warning')
+      return undefined
+    }
+    const shown = picked.slice(0, 5).map((i) => i + 1)
+    const list = picked.length > 5 ? `${shown.join(', ')}, …` : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`
+    reportOnce(
+      ref.span,
+      `${picked.length} rows of \`${table}\` match (rows ${list})${placeOf(context)}. A lookup needs exactly one.`,
+    )
+    return null
+  }
+
   /** `SUM(expenses.amount where …)`, `COUNT(expenses)` and the like. */
   const tableCall = (name: string, arg: Expr, span: Span, context: Context): CellValue => {
     const ref = tableArgument(arg, names)!
     const table = ref.table.name
-    const rows = tables.get(table)!.rows.length
-    const picked: number[] = []
-    for (let index = 0; index < rows; index++) {
-      if (!ref.where) {
-        picked.push(index)
-        continue
-      }
-      const keep = calc(ref.where, { ...context, whereRow: { table, index } })
-      if (keep === null) return null
-      if (keep === true) picked.push(index)
-    }
+    const picked = pickRows(table, ref.where, context)
+    if (picked === null) return null
     if (name === 'COUNT') return picked.length
 
     const values = picked.map((index) => cell(table, ref.column!.name, index))
@@ -271,7 +309,8 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
       case 'row_number':
         return context.row!.index + 1
       case 'tableref':
-        throw new Error('A table reference outside SUM, COUNT, … should not pass the checker.')
+        // The checker allows a table reference outside SUM, COUNT, … only as a lookup.
+        return lookup(expr, context)
       case 'previous': {
         const ref = refs.get(expr.target)!
         if (ref.kind === 'column') {
@@ -481,7 +520,11 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
   }))
   const tableResults: TableResult[] = [...tables.values()].map((table) => {
     const shown = [
-      ...table.columns.map((c) => ({ name: c.name, calculated: false })),
+      ...table.columns.map((c) => ({
+        name: c.name,
+        calculated: false,
+        ...(c.link && { link: columnId(c.link.table.name, c.link.column.name) }),
+      })),
       ...table.calculated.map((d) => ({ name: d.name, calculated: true })),
     ]
     return {

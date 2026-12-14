@@ -89,6 +89,8 @@ export interface TableRow {
 export interface TableColumn {
   name: string
   span: Span
+  /** `product from products.name`: every value must be one of that column's values. */
+  link?: { table: NameExpr; column: NameExpr }
 }
 
 /** A `table name:` section (v2 design §3, §4). */

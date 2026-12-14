@@ -54,6 +54,8 @@ export interface TableColumnResult {
   unit: Unit
   /** A `name = expression` column rather than one typed in the rows. */
   calculated: boolean
+  /** For a linked column, the column its values come from, as `table.column` (for a dropdown). */
+  link?: string
 }
 
 /** A `table name:` section with every cell worked out. */
