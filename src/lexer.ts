@@ -92,7 +92,7 @@ export interface LexOutput {
 const CURRENCIES: Record<string, Currency> = { '£': 'GBP', $: 'USD', '€': 'EUR' }
 
 /** Keywords in every line, in any case (they are reserved names, spec §3). */
-const KEYWORDS = new Set<Keyword>(['and', 'or', 'not', 'where', 'model', 'timeline'])
+export const KEYWORDS = new Set<Keyword>(['and', 'or', 'not', 'where', 'model', 'timeline'])
 /** Keywords only on the timeline line: elsewhere they are ordinary names. */
 const TIMELINE_KEYWORDS = new Set<Keyword>(['monthly', 'from', 'to'])
 /** Words that end a label (spec §12 decision 2). */

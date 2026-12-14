@@ -1,6 +1,6 @@
 # Calx
 
-**Calx** is a small, readable language for the jobs people use spreadsheets for: lists and trackers, budgets, forecasts and cash plans. You write them as text instead of cell formulas like `=B4*C2`.
+**Calx** is a readable language for the jobs people use spreadsheets for: lists and trackers, budgets, forecasts and cash plans. You write them as text instead of cell formulas like `=B4*C2`.
 
 You write what each number *means*. Calx works everything out, checks that the units make sense (you can't add customers to pounds), and explains any problem in plain English.
 
@@ -65,6 +65,39 @@ budget.calx:9:13: error: Can't add money (`price`) to a plain number (`cups`). D
             ^^^^^^^^^^^^
 ```
 
+### Bring in data from Excel or CSV
+
+Turn a CSV file into a table, instead of typing every `row(…)`:
+
+```sh
+calx import expenses.csv                       # print the table
+calx import expenses.csv --into budget.calx    # add it to a model
+```
+
+For cells copied from Excel, pipe the clipboard in with `-` (PowerShell: `Get-Clipboard`, macOS: `pbpaste`):
+
+```sh
+pbpaste | calx import - --table expenses
+```
+
+A file like
+
+```
+Date,Category,Amount,Receipt
+16/03/2027,Hotel,"£1,500",yes
+2027-04-02,Meals,£420,no
+```
+
+becomes
+
+```
+table expenses(date, category, amount, receipt):
+  row(16 Mar 2027, "Hotel", £1,500, yes)
+  row(02 Apr 2027, "Meals", £420, no)
+```
+
+Headings become names (`Budget source` → `budget_source`) and each cell becomes the value it looks like: money, numbers, percentages, dates, yes/no, text in quotes, and `blank` for empty cells. Cells that don't fit their column are reported with the line they are on. Dates like `03/04/2027` are read day first unless the column shows otherwise; `--dates mdy` reads them month first. See [Bringing in rows from Excel or CSV](docs/language-v2.md#bringing-in-rows-from-excel-or-csv).
+
 ## Use it from JavaScript or TypeScript
 
 ```ts
@@ -85,6 +118,8 @@ if (result) {
 
 - **`diagnostics`**: every problem, with its line, column, severity (`error` or `warning`) and a plain-English message.
 - **`result`**: when there are no errors, everything the model works out: `inputs`, `tables`, `summary`, monthly `series`, `checks` and `formats`.
+
+To turn CSV or pasted cells into a table, use `tableFromDelimited(text, { name: 'expenses' })`. It returns the table's Calx `source` and `diagnostics` that point at the odd cells; `addTableToModel(model, source)` puts it in a model where tables go.
 
 Calx has no runtime dependencies and doesn't touch the DOM, so it runs in Node.js and in the browser.
 
