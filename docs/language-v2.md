@@ -1,6 +1,6 @@
 # The Calx language — version 2: lists, text and dates
 
-> Status: built, except the typo warning (§6), which is not built yet. The design choices are in [Decisions](#11-decisions). Dates (§7) are built: dates in rows and formulas, date arithmetic, `this_month`, `SAMEMONTH`, `YEAR`/`MONTH`/`DAY` and `TODAY()`. `MIN` and `MAX` also work on dates; `SUM` and `AVERAGE` don't. [Lookups](#lookups-one-value-from-another-table) and [linked columns](#linked-columns), first planned for version 2.1, are built too, and so are [group tables](#group-tables-totals-for-each-category).
+> Status: built. The design choices are in [Decisions](#11-decisions). Dates (§7) are built: dates in rows and formulas, date arithmetic, `this_month`, `SAMEMONTH`, `YEAR`/`MONTH`/`DAY` and `TODAY()`. `MIN` and `MAX` also work on dates; `SUM` and `AVERAGE` don't. [Lookups](#lookups-one-value-from-another-table) and [linked columns](#linked-columns), first planned for version 2.1, are built too, and so are [group tables](#group-tables-totals-for-each-category).
 >
 > Formatting (bold, colours, conditional highlighting) came later, in its own `format:` section: see [Formatting](formatting.md).
 
@@ -429,6 +429,14 @@ When a value appears only once in a text column and looks like a value used in o
 > ⚠️ `Marketng` in row 4 of `conferences.source` looks like `Marketing`, which is used in 3 other rows. Is it a typo?
 
 This matters because a typo quietly takes a row out of totals like `SUM(... where source = "Marketing")`.
+
+It's a warning, not an error, so results are still shown. To keep false alarms low:
+
+- Case is ignored, as in text comparison: `marketing` and `Marketing` are the same value.
+- Only a value used **once** is checked, and only against values used in **two or more** other rows. When two values are each used once, there's no telling which is the typo.
+- Only near matches count: one letter added, missing or changed for values of 5 to 9 characters, two for longer ones. Values under 5 characters, like `Bus` and `Bun`, never warn.
+- Values that differ only in digits, like `Room 1` and `Room 2`, never warn.
+- [Linked columns](#linked-columns) don't warn: a value that isn't in the linked column is an error there.
 
 ---
 

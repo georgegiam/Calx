@@ -1236,6 +1236,53 @@ function checkLinks(
 }
 
 /**
+ * Warns about a text value that is used once in its column and looks like a
+ * value used in other rows, since a typo quietly takes a row out of totals
+ * (v2 design §6 "Typo warning"). Case is ignored, as in text comparison. To
+ * keep false alarms low, only values used once are checked, only against
+ * values used in two or more rows, values under 5 characters never warn, and
+ * values that differ only in digits (`Room 1`, `Room 2`) are left alone.
+ * Linked columns are skipped: `checkLinks` reports their wrong values.
+ */
+function checkTypos(
+  tables: TableDef[],
+  units: Map<string, Unit>,
+  report: (span: Span, message: string) => void,
+): void {
+  for (const table of tables) {
+    if (table.group) continue
+    table.columns.forEach((column, index) => {
+      if (column.link || units.get(columnId(table.name, column.name))?.kind !== 'text') return
+      // Every text value by its lower-cased form: first spelling, first cell, rows used in.
+      const seen = new Map<string, { spelling: string; span: Span; row: number; count: number }>()
+      table.rows.forEach((row, r) => {
+        const { value, span } = row.cells[index]
+        if (value.kind !== 'text') return
+        const key = value.value.toLowerCase()
+        const entry = seen.get(key)
+        if (entry) entry.count++
+        else seen.set(key, { spelling: value.value, span, row: r + 1, count: 1 })
+      })
+      const common = new Map([...seen.values()].filter((e) => e.count >= 2).map((e) => [e.spelling, e]))
+      if (common.size === 0) return
+      const withoutDigits = (text: string): string => text.toLowerCase().replace(/\d/g, '')
+
+      for (const { spelling, span, row, count } of seen.values()) {
+        if (count !== 1) continue
+        const allowed = Math.min(2, Math.floor(spelling.length / 5))
+        if (allowed === 0) continue
+        const match = closestName(spelling, common.keys(), allowed)
+        if (match === undefined || withoutDigits(match) === withoutDigits(spelling)) continue
+        report(
+          span,
+          `\`${spelling}\` in row ${row} of \`${table.name}.${column.name}\` looks like \`${match}\`, which is used in ${common.get(match)!.count} other rows. Is it a typo?`,
+        )
+      }
+    })
+  }
+}
+
+/**
  * Works out the unit of every value and reports unit mistakes. Values are
  * worked out in calculation order, so a value's unit is known before it is
  * used; a value whose line has a unit error is `undefined` (unknown) to the
@@ -1252,6 +1299,9 @@ export function checkUnits(
   }
   const columnUnits = checkColumnUnits(firstTables(program, named.names), reportCell)
   checkLinks(firstTables(program, named.names), named, columnUnits, reportCell)
+  checkTypos(firstTables(program, named.names), columnUnits, (span, message) => {
+    diagnostics.push({ line: span.line, column: span.column, endColumn: span.endColumn, severity: 'warning', message })
+  })
 
   // `previous(x)` looks at last month or the row above, so it can name a
   // value worked out later in the order, or the value it is part of
