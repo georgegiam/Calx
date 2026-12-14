@@ -1,6 +1,6 @@
 # The Calx language — version 2: lists, text and dates
 
-> Status: built, except the typo warning (§6), which is not built yet. The design choices are in [Decisions](#11-decisions). Dates (§7) are built: dates in rows and formulas, date arithmetic, `this_month`, `SAMEMONTH`, `YEAR`/`MONTH`/`DAY` and `TODAY()`. `MIN` and `MAX` also work on dates; `SUM` and `AVERAGE` don't.
+> Status: built, except the typo warning (§6), which is not built yet. The design choices are in [Decisions](#11-decisions). Dates (§7) are built: dates in rows and formulas, date arithmetic, `this_month`, `SAMEMONTH`, `YEAR`/`MONTH`/`DAY` and `TODAY()`. `MIN` and `MAX` also work on dates; `SUM` and `AVERAGE` don't. [Lookups](#lookups-one-value-from-another-table) and [linked columns](#linked-columns), first planned for version 2.1, are built too.
 >
 > Formatting (bold, colours, conditional highlighting) came later, in its own `format:` section: see [Formatting](formatting.md).
 
@@ -165,6 +165,30 @@ If the values disagree, that's an error, pointing at the odd ones out:
 ❌ `£4,000` and `$3,000` in the same column:
 > Can't mix currencies in the column `budget`: £ (GBP) and $ (USD) in row 2.
 
+### Linked columns
+
+A column can say that its values come from a column of another table, like a dropdown in Excel. Write `from` and that column after its name:
+
+```
+table products(name, price):
+  row("Latte", £3.20)
+  row("Flat white", £3.40)
+
+table orders(product from products.name, qty):
+  row("Latte", 2)
+  row("Flat white", 1)
+```
+
+Every value in `orders.product` must then be one of the values typed in `products.name`. Text matches ignoring upper and lower case, as with `=`. `blank` is allowed, for a value not chosen yet. The column has the same unit as the column it comes from.
+
+❌ A value that isn't there:
+> `"Flat whte"` in row 2 isn't one of the values in `products.name`. Did you mean `"Flat white"`?
+
+❌ Linking to a calculated column:
+> `products.label` is a calculated column. A link needs a column whose values are typed in the rows.
+
+A linked column is the natural key for a [lookup](#lookups-one-value-from-another-table): `price = products.price where name = product`.
+
 ### Bringing in rows from Excel or CSV
 
 You don't have to type the rows of a table you already have in Excel or a CSV file. `calx import data.csv` (or `tableFromDelimited` from JavaScript) writes the `table name(columns):` block for you; `calx import - --table name` reads cells copied from Excel, which are separated by tabs.
@@ -260,7 +284,7 @@ Summary values are **single values**, like inputs, but worked out from tables. T
 `SUM`, `MIN` and `MAX` keep their version 1 meaning when given single values: `MAX(0, profit)` still works.
 
 ❌ `total = expenses.amount + £10`
-> `expenses.amount` is a whole column. Use it inside `SUM`, `AVERAGE`, `MIN`, `MAX` or `COUNT`, like `SUM(expenses.amount)`.
+> `expenses.amount` is a whole column. Use it inside `SUM`, `AVERAGE`, `MIN`, `MAX` or `COUNT`, like `SUM(expenses.amount)`, or fetch one row's value with `where`, like `expenses.amount where date = …`.
 
 ### where: only some rows
 
@@ -286,6 +310,34 @@ Inside the `where`, `conference` is a column of `expenses` (the table being adde
 
 ❌ Inside a `where`, a name that is a column in both tables:
 > `name` is a column of both `expenses` and `conferences`, so it isn't clear which one you mean here. Rename one of the columns.
+
+### Lookups: one value from another table
+
+`table.column where condition` **on its own**, outside `SUM`, `COUNT` and the rest, fetches the value from the **one row** where the condition is true. This is what Excel's `VLOOKUP` and `XLOOKUP` are used for:
+
+```
+table orders(product from products.name, qty):
+  row("Latte", 3)
+  row("Flat white", 1)
+
+  price = products.price where name = product
+  total = qty × price
+
+summary:
+  latte_price = products.price where name = "Latte"
+```
+
+As in any `where`, `name` is a column of `products` (the table being looked in) and `product` is this order's product. The value keeps the unit of the column: `price` is money, so `total` is money. A lookup works in calculated columns, `summary:`, `each month:` and checks — anywhere a `where` works — but not in `inputs:`.
+
+`where` takes the rest of the formula as its condition, so to use a lookup inside a bigger formula, put it in brackets: `(products.price where name = product) × qty`. Giving the lookup its own column, as above, is usually clearer.
+
+- **No row matches:** the value is blank (shown as —), and Calx warns once for the line, naming the first row with no match. The other results are still shown.
+  > ⚠️ No row of `products` matches in row 2 of `orders`, so this is blank there.
+- **Several rows match:** the value fails, like a division by zero, and so does everything that uses it.
+  > ❌ 2 rows of `products` match (rows 1 and 3) in row 2 of `orders`. A lookup needs exactly one.
+
+❌ A lookup without a column:
+> Say which column to fetch, like `products.price where …`, or count the rows with `COUNT(products where …)`.
 
 ---
 
@@ -400,9 +452,14 @@ The design choices behind version 2, made on 2026-12-12.
 2. **Tables are written like code**: `table name(columns):` and one `row(…)` per row, with text in quotes as in formulas. (Changed on 2026-12-12 from a `|`-separated layout, which looked like Markdown rather than code and was awkward to edit by hand.)
 3. **Column names can't have spaces** in version 2: write `budget_source`. An app may show it as "Budget source". Names with spaces may come later.
 4. **Function names are no longer reserved.** A name followed by `(` is the function; anywhere else it is a value. So `month = 3` and `MONTH(date)` both work (see [Compatibility](#10-compatibility-with-version-1)).
-5. **Linking tables comes later (version 2.1).** That's a column that must hold one of the values from another table, like a dropdown of conference names. Until then, the [typo warning](#typo-warning) catches most mistakes.
+5. **Linking tables comes later (version 2.1).** That's a column that must hold one of the values from another table, like a dropdown of conference names. Until then, the [typo warning](#typo-warning) catches most mistakes. *(Built on 2026-12-14: see decision 8.)*
 6. **`TODAY()` is added.** Whenever a model uses it, the results show the date they were worked out on (see [Dates](#7-dates)).
 7. **Bringing in data from Excel is a tool, not part of the language.** `calx import` and `tableFromDelimited` turn CSV or copied cells (separated by tabs) into `row(…)` lines once (see [Bringing in rows from Excel or CSV](#bringing-in-rows-from-excel-or-csv)). There is no `table name from "file.csv"`: a model holds its own data. (Decided on 2026-12-14.)
+8. **Lookups and linked columns** (decided on 2026-12-14, [issue #2](https://github.com/georgegiam/Calx/issues/2)):
+   - A lookup is `table.column where condition` used on its own, outside `SUM`, `COUNT` and the rest: `price = products.price where name = product`. No new word is needed, and it reads the same as the totals people already write (see [Lookups](#lookups-one-value-from-another-table)).
+   - **No match** gives a blank and a warning, so one missing row doesn't hide every other result.
+   - **Several matches** are an error: Excel quietly takes the first, and a wrong number nobody notices is worse than a message.
+   - A linked column is written `product from products.name` in the table's first line, and must link to a column typed in the rows (see [Linked columns](#linked-columns)).
 
 ---
 

@@ -1,0 +1,31 @@
+# Café orders: one table looks up prices in another, like VLOOKUP. No timeline.
+model "Café orders"
+
+table products(name, price, vegan):
+  row("Latte",      £3.20, no)
+  row("Oat latte",  £3.60, yes)
+  row("Flat white", £3.40, no)
+  row("Croissant",  £2.80, no)
+
+table orders(customer, product from products.name, qty):
+  row("Ana",   "Latte",      2)
+  row("Ben",   "Oat latte",  1)
+  row("Chloe", "Flat white", 3)
+  row("Dev",   "Croissant",  4)
+  row("Ana",   "Croissant",  1)
+
+  price = products.price where name = product
+  total = qty × price
+  vegan = products.vegan where name = product
+
+summary:
+  revenue      = SUM(orders.total)
+  vegan_sales  = SUM(orders.total where vegan)
+  latte_price  = products.price where name = "Latte"
+  biggest_sale = MAX(orders.total)
+
+checks:
+  orders: qty > 0   "Every order is for at least one item"
+
+format:
+  orders.total: bold

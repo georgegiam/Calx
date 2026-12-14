@@ -277,7 +277,10 @@ describe('table mistakes', () => {
   it('reports columns and tables used in the wrong place', () => {
     const base = 'table t(name, amount):\n  row("A", £5)\n'
     expect(tableErrors(`${base}summary:\n  x = t.amount + £1\n`)).toEqual([
-      '`t.amount` is a whole column. Use it inside `SUM`, `AVERAGE`, `MIN`, `MAX` or `COUNT`, like `SUM(t.amount)`.',
+      '`t.amount` is a whole column. Use it inside `SUM`, `AVERAGE`, `MIN`, `MAX` or `COUNT`, like `SUM(t.amount)`, or fetch one row\'s value with `where`, like `t.amount where name = …`.',
+    ])
+    expect(tableErrors(`${base}summary:\n  x = t where name = "A"\n`)).toEqual([
+      'Say which column to fetch, like `t.amount where …`, or count the rows with `COUNT(t where …)`.',
     ])
     expect(tableErrors(`${base}summary:\n  x = t\n`)).toEqual([
       '`t` is a table. Use it inside `COUNT`, `SUM`, `AVERAGE`, `MIN` or `MAX`, like `COUNT(t)`.',

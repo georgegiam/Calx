@@ -323,7 +323,25 @@ function parseTableColumns(tokens: Token[], table: TableDef, header: Token): Tab
   const columns: TableColumn[] = []
   const inside = tokens.slice(1, close)
   if (inside.length === 0) throw new LineError(join(spanOf(open), spanOf(tokens[close])), `A table needs at least one column, like ${TABLE_EXAMPLE}.`)
-  for (const part of splitAtCommas(inside, open)) {
+  for (const whole of splitAtCommas(inside, open)) {
+    // `product from products.name`: a linked column (v2 design "Linked columns").
+    const fromAt = whole.findIndex((t, i) => i > 0 && t.kind === 'name' && t.text.toLowerCase() === 'from')
+    const part = fromAt === -1 ? whole : whole.slice(0, fromAt)
+    let link: TableColumn['link']
+    if (fromAt !== -1) {
+      const [table, dot, column, ...extra] = whole.slice(fromAt + 1)
+      if (table?.kind !== 'name' || dot?.kind !== 'dot' || column?.kind !== 'name' || extra.length > 0) {
+        const bad = whole.slice(fromAt)
+        throw new LineError(
+          join(spanOf(bad[0]), spanOf(bad.at(-1)!)),
+          `After \`from\` goes a table's column, like \`${part.map((t) => t.text).join(' ')} from products.name\`.`,
+        )
+      }
+      link = {
+        table: { kind: 'name', name: table.text, span: spanOf(table) },
+        column: { kind: 'name', name: column.text, span: spanOf(column) },
+      }
+    }
     const span = join(spanOf(part[0]), spanOf(part.at(-1)!))
     const written = part.map((t) => t.text).join(' ')
     if (part.length !== 1 || part[0].kind !== 'name') {
@@ -336,7 +354,7 @@ function parseTableColumns(tokens: Token[], table: TableDef, header: Token): Tab
     if (columns.some((c) => c.name === written)) {
       throw new LineError(span, `The table \`${table.name}\` already has a column called \`${written}\`.`)
     }
-    columns.push({ name: written, span })
+    columns.push({ name: written, span, ...(link && { link }) })
   }
   return columns
 }

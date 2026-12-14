@@ -126,7 +126,7 @@ Calx has no runtime dependencies and doesn't touch the DOM, so it runs in Node.j
 ## The language
 
 - [Version 1](docs/language-v1.md): the basics, units, functions, and numbers that change month by month.
-- [Version 2](docs/language-v2.md): tables, text and dates.
+- [Version 2](docs/language-v2.md): tables, text and dates, and lookups between tables.
 - [Formatting](docs/formatting.md): bold, colours and conditional highlighting.
 
 The [examples](examples/) folder has complete models: a coffee subscription, a café with a bank loan, SaaS churn, a conference budget and an email tracker.

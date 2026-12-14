@@ -124,3 +124,24 @@ describe('café with a loan', () => {
     expect(series(r, 'balance')[59]).toBeCloseTo(0, 6)
   })
 })
+
+describe('café orders', () => {
+  const r = resultOf('cafe-orders')
+  const orders = r.tables.find((t) => t.name === 'orders')!
+  const column = (name: string) => {
+    const i = orders.columns.findIndex((c) => c.name === name)
+    return orders.rows.map((row) => row[i]) as number[]
+  }
+
+  it('looks up each product price', () => {
+    expect(column('price')).toEqual([3.2, 3.6, 3.4, 2.8, 2.8])
+    expect(orders.columns.find((c) => c.name === 'product')!.link).toBe('products.name')
+  })
+
+  it('totals the orders', () => {
+    const summary = Object.fromEntries(r.summary.map((s) => [s.name, s.value as number]))
+    expect(summary.revenue).toBeCloseTo(34.2, 9)
+    expect(summary.vegan_sales).toBeCloseTo(3.6, 9)
+    expect(summary.latte_price).toBe(3.2)
+  })
+})

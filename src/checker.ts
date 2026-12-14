@@ -8,7 +8,7 @@
 // once here, and the evaluator uses the result (`refs`), so both always agree
 // on what a name means.
 
-import type { Check, Definition, Expr, FormatRule, NameExpr, Program, Span, TableDef, TableRefExpr } from './ast.ts'
+import type { CellLiteral, Check, Definition, Expr, FormatRule, NameExpr, Program, Span, TableDef, TableRefExpr } from './ast.ts'
 import { arityMessage, FUNCTION_NAMES, lookupFunction } from './functions.ts'
 import { closestName } from './suggest.ts'
 import type { Currency, Diagnostic, Severity, Unit } from './types.ts'
@@ -191,6 +191,47 @@ export function checkNames(program: Program): NamesResult {
   const used = new Set<string>()
   let usesToday = false
 
+  // Linked columns: `product from products.name` must name a typed column.
+  for (const table of tables) {
+    for (const column of table.columns) {
+      if (!column.link) continue
+      const { table: target, column: targetColumn } = column.link
+      const info = names.get(target.name)
+      if (info?.kind !== 'table') {
+        if (info) {
+          report(target.span, `\`${target.name}\` is ${KIND_NOUN[info.kind]}, not a table.`)
+        } else {
+          const suggestion = closestName(target.name, tableNames)
+          const hint = suggestion === undefined ? '' : ` Did you mean \`${suggestion}\`?`
+          report(target.span, `I don't know the table \`${target.name}\`.${hint}`)
+        }
+        continue
+      }
+      used.add(target.name)
+      const own = columns.get(target.name)
+      if (!own) continue // a second table with the same name, already reported
+      const linked = own.get(targetColumn.name)
+      if (!linked) {
+        const suggestion = closestName(targetColumn.name, [...own.keys()])
+        const hint = suggestion === undefined ? '' : ` Did you mean \`${suggestion}\`?`
+        report(targetColumn.span, `The table \`${target.name}\` has no column called \`${targetColumn.name}\`.${hint}`)
+        continue
+      }
+      if (linked.kind === 'calc') {
+        report(
+          targetColumn.span,
+          `\`${target.name}.${targetColumn.name}\` is a calculated column. A link needs a column whose values are typed in the rows.`,
+        )
+        continue
+      }
+      if (target.name === table.name && targetColumn.name === column.name) {
+        report(targetColumn.span, `\`${column.name}\` can't be linked to itself.`)
+        continue
+      }
+      refs.set(targetColumn, { kind: 'column', table: target.name, column: targetColumn.name })
+    }
+  }
+
   /** Where a column of this name lives, for "Did you mean `expenses.amount`?". */
   const columnElsewhere = (name: string): string | undefined => {
     for (const [table, own] of columns) if (own.has(name)) return `${table}.${name}`
@@ -253,6 +294,7 @@ export function checkNames(program: Program): NamesResult {
     }
   }
 
+  /** `fn` is the aggregate the reference is given to, or `'lookup'` for `t.col where …` on its own. */
   const visitTableRef = (ref: Pick<TableRefExpr, 'table' | 'column' | 'where'>, fn: string, context: Context): void => {
     if (context.place === 'input') {
       report(ref.table.span, "Inputs can't use tables. Put this line under `summary:`.")
@@ -376,9 +418,27 @@ export function checkNames(program: Program): NamesResult {
         return
       }
       case 'tableref': {
-        const what = expr.column ? `\`${expr.table.name}.${expr.column.name}\` is a whole column` : `This picks rows of \`${expr.table.name}\``
-        const like = expr.column ? `SUM(${expr.table.name}.${expr.column.name})` : `COUNT(${expr.table.name} where …)`
-        report(expr.span, `${what}. Use it inside \`SUM\`, \`AVERAGE\`, \`MIN\`, \`MAX\` or \`COUNT\`, like \`${like}\`.`)
+        const table = expr.table.name
+        if (expr.column && expr.where) {
+          // A lookup: one value from the row that matches (v2 design §5).
+          visitTableRef(expr, 'lookup', context)
+          return
+        }
+        if (expr.column) {
+          const column = expr.column.name
+          const key = [...(columns.get(table)?.keys() ?? [])][0] ?? 'name'
+          report(
+            expr.span,
+            `\`${table}.${column}\` is a whole column. Use it inside \`SUM\`, \`AVERAGE\`, \`MIN\`, \`MAX\` or \`COUNT\`, like \`SUM(${table}.${column})\`, or fetch one row's value with \`where\`, like \`${table}.${column} where ${key} = …\`.`,
+          )
+          return
+        }
+        const own = [...(columns.get(table)?.keys() ?? [])]
+        const example = own[1] ?? own[0] ?? 'price'
+        report(
+          expr.span,
+          `Say which column to fetch, like \`${table}.${example} where …\`, or count the rows with \`COUNT(${table} where …)\`.`,
+        )
         return
       }
       case 'call': {
@@ -945,6 +1005,60 @@ function checkColumnUnits(tables: TableDef[], report: (span: Span, message: stri
 }
 
 /**
+ * Every value in a linked column (`product from products.name`) must be one of
+ * the values typed in that column; blanks are allowed (v2 design "Linked
+ * columns"). A linked column takes the unit of the column it links to.
+ */
+function checkLinks(
+  tables: TableDef[],
+  named: NamesResult,
+  units: Map<string, Unit>,
+  report: (span: Span, message: string) => void,
+): void {
+  const byName = new Map(tables.map((t) => [t.name, t]))
+  for (const table of tables) {
+    table.columns.forEach((column, index) => {
+      // Only links the name check accepted have a ref.
+      const link = column.link
+      if (!link || !named.refs.has(link.column)) return
+      const target = byName.get(link.table.name)!
+      const targetIndex = target.columns.findIndex((c) => c.name === link.column.name)
+      const targetUnit = units.get(columnId(target.name, link.column.name))!
+      const ownUnit = units.get(columnId(table.name, column.name))!
+      const linkName = `\`${target.name}.${link.column.name}\``
+
+      const key = (value: CellLiteral): string | undefined => {
+        if (value.kind === 'blank') return undefined
+        if (value.kind === 'text') return `text:${value.value.toLowerCase()}`
+        if (value.kind === 'money') return `money:${value.currency}:${value.value}`
+        return `${value.kind}:${value.value}`
+      }
+      const allowed = new Set(target.rows.map((row) => key(row.cells[targetIndex].value)))
+      const texts = target.rows.flatMap((row) => {
+        const value = row.cells[targetIndex].value
+        return value.kind === 'text' ? [value.value] : []
+      })
+
+      table.rows.forEach((row, r) => {
+        const { value, text, span } = row.cells[index]
+        const u = cellUnit(value)
+        // Blank cells are allowed; a cell unlike the rest of its column was already reported.
+        if (u === undefined || u.kind !== ownUnit.kind) return
+        if (!sameUnit(u, targetUnit)) {
+          report(span, `\`${text}\` in row ${r + 1} is ${cellNoun(u)}, but the values in ${linkName} are ${cellsNoun(targetUnit)}.`)
+          return
+        }
+        if (allowed.has(key(value))) return
+        const suggestion = value.kind === 'text' ? closestName(value.value, texts) : undefined
+        const hint = suggestion === undefined ? '' : ` Did you mean \`"${suggestion}"\`?`
+        report(span, `\`${text}\` in row ${r + 1} isn't one of the values in ${linkName}.${hint}`)
+      })
+      units.set(columnId(table.name, column.name), targetUnit)
+    })
+  }
+}
+
+/**
  * Works out the unit of every value and reports unit mistakes. Values are
  * worked out in calculation order, so a value's unit is known before it is
  * used; a value whose line has a unit error is `undefined` (unknown) to the
@@ -960,6 +1074,7 @@ export function checkUnits(
     diagnostics.push({ line: span.line, column: span.column, endColumn: span.endColumn, severity: 'error', message })
   }
   const columnUnits = checkColumnUnits(firstTables(program, named.names), reportCell)
+  checkLinks(firstTables(program, named.names), named, columnUnits, reportCell)
 
   // `previous(x)` looks at last month or the row above, so it can name a
   // value worked out later in the order, or the value it is part of
@@ -1035,7 +1150,11 @@ function unitPass(
       case 'name':
         return unitOfRef(expr)
       case 'tableref':
-        return UNKNOWN // only allowed inside SUM, COUNT, …; reported by `checkNames`
+        // A lookup gives one cell of the column, so it has the column's unit.
+        // Anything else is only allowed inside SUM, COUNT, …; reported by `checkNames`.
+        if (!expr.column || !expr.where) return UNKNOWN
+        checkWhere(expr.where)
+        return unitOfRef(expr.column)
       case 'previous':
         return inferPrevious(expr.target, expr.start)
       case 'call':
@@ -1239,14 +1358,17 @@ function unitPass(
   }
 
   /** `SUM(expenses.amount where …)`, `COUNT(expenses)` and the like. */
+  /** Reports a `where` condition that isn't true/false. */
+  function checkWhere(where: Expr): void {
+    const u = infer(where)
+    if (u.kind !== 'bool' && u.kind !== 'unknown' && u.kind !== 'blank') {
+      report(where.span, `The condition after \`where\` must be true or false, but this is ${unitComplement(u)}.`)
+    }
+  }
+
   const inferTableCall = (name: string, arg: Expr): Inferred => {
     const ref = tableArgument(arg, names)!
-    if (ref.where) {
-      const u = infer(ref.where)
-      if (u.kind !== 'bool' && u.kind !== 'unknown' && u.kind !== 'blank') {
-        report(ref.where.span, `The condition after \`where\` must be true or false, but this is ${unitComplement(u)}.`)
-      }
-    }
+    if (ref.where) checkWhere(ref.where)
     if (name === 'COUNT') return NUMBER
     if (!ref.column) return UNKNOWN
     const u = unitOfRef(ref.column)
