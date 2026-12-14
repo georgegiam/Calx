@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -72,5 +72,69 @@ describe('calx check', () => {
 describe('calx with no file', () => {
   it('prints help', () => {
     expect(run().out).toContain('Usage:')
+  })
+})
+
+/** Writes `text` to a temporary file called `name` and returns its path. */
+function file(name: string, text: string): string {
+  const path = join(mkdtempSync(join(tmpdir(), 'calx-')), name)
+  writeFileSync(path, text)
+  return path
+}
+
+const EXPENSES_CSV = 'Date,Category,Amount,Receipt\n16/03/2027,Hotel,"£1,500",yes\n2027-04-02,Meals,£420,no\n'
+
+describe('calx import', () => {
+  it('prints the table, named after the file', () => {
+    const { code, out, err } = run('import', file('Office expenses.csv', EXPENSES_CSV))
+    expect(code).toBe(0)
+    expect(err).toBe('')
+    expect(out).toBe(
+      'table office_expenses(date, category, amount, receipt):\n' +
+        '  row(16 Mar 2027, "Hotel", £1,500, yes)\n' +
+        '  row(02 Apr 2027, "Meals", £420, no)',
+    )
+  })
+
+  it('takes the name from --table and reads tabs', () => {
+    const { code, out } = run('import', file('paste.txt', 'Item\tCost\nRent\t£1,500\n'), '--table', 'costs')
+    expect(code).toBe(0)
+    expect(out).toBe('table costs(item, cost):\n  row("Rent", £1,500)')
+  })
+
+  it('reports odd cells with the input line, and exits 1', () => {
+    const csv = file('budget.csv', 'Name,Budget\nA,£4000\nB,3000\n')
+    const { code, out, err } = run('import', csv)
+    expect(code).toBe(1)
+    expect(out).toContain('row("B", 3,000)')
+    expect(err).toContain(`${csv}:3: error: \`3,000\` in row 2 is a number, but the other cells in \`budget\` are money.`)
+  })
+
+  it('needs a table name when reading stdin', () => {
+    expect(run('import', '-')).toMatchObject({ code: 1, err: 'Say what to call the table: calx import - --table expenses' })
+  })
+
+  it('explains a file it cannot read and a wrong option', () => {
+    expect(run('import', 'missing.csv')).toMatchObject({ code: 1, err: "Can't read missing.csv." })
+    expect(run('import', 'x.csv', '--delimiter', 'pipe')).toMatchObject({ code: 1, err: '--delimiter is one of comma, tab or semicolon.' })
+  })
+
+  it('adds the table to a model with --into', () => {
+    const target = model('model "Office"\n\nsummary:\n  count = 1\n')
+    const { code, out } = run('import', file('expenses.csv', EXPENSES_CSV), '--into', target)
+    expect(code).toBe(0)
+    expect(out).toBe(`Added table expenses (2 rows) to ${target}.`)
+    const source = readFileSync(target, 'utf8')
+    expect(source).toMatch(/^model "Office"\n\ntable expenses\(date, category, amount, receipt\):\n[\s\S]*\n\nsummary:\n  count = 1\n$/)
+    expect(run('run', target).code).toBe(0)
+  })
+
+  it('leaves the model alone when the table would break it', () => {
+    const before = 'model "Office"\n\nsummary:\n  expenses = 1\n'
+    const target = model(before)
+    const { code, err } = run('import', file('expenses.csv', EXPENSES_CSV), '--into', target)
+    expect(code).toBe(1)
+    expect(err).toContain('was not changed')
+    expect(readFileSync(target, 'utf8')).toBe(before)
   })
 })

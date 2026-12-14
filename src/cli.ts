@@ -3,13 +3,16 @@
 //   calx run model.calx           print every value, table, month and check
 //   calx run model.calx --json    the same, as JSON, for other programs
 //   calx check model.calx         only problems and checks; exits 1 if any fail
+//   calx import data.csv          a CSV file (or `-` for pasted cells on stdin) as a table
 //
 // `calx model.calx` is short for `calx run model.calx`.
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { basename, extname } from 'node:path'
 import { parseArgs } from 'node:util'
 import { compile, type CompileOutput, type Diagnostic, type ModelResult } from './index.ts'
 import { formatCell, formatDay, formatMonth, formatValue } from './format.ts'
+import { addTableToModel, tableFromDelimited, type ImportDiagnostic, type ImportOptions } from './import.ts'
 
 const HELP = `Calx: models and lists written as text.
 
@@ -17,6 +20,11 @@ Usage:
   calx run <file.calx> [--json]   work out a model and print the results
   calx check <file.calx>          print only problems and checks
   calx <file.calx>                same as calx run
+  calx import <file.csv | -> [--table name] [--into file.calx]
+              [--delimiter comma|tab|semicolon] [--dates dmy|mdy]
+                                  turn CSV, or cells copied from Excel (- reads
+                                  them from stdin), into a table: printed, or
+                                  added to the end of a model with --into
   calx --help | --version
 
 Exit code: 1 when the model has errors (and, for check, when a check fails).
@@ -44,6 +52,80 @@ function grid(header: string[], rows: string[][], rightAlign: boolean[]): string
       .join('  ')
       .trimEnd()
   return [line(header), widths.map((w) => '─'.repeat(w)).join('  '), ...rows.map(line)].join('\n')
+}
+
+const DELIMITERS: Record<string, ImportOptions['delimiter']> = { comma: ',', tab: '\t', semicolon: ';' }
+
+/** Import problems as `data.csv:4: warning: message`. */
+function formatImportDiagnostics(file: string, diagnostics: ImportDiagnostic[]): string {
+  return diagnostics
+    .map((d) => `${file}${d.inputLine ? `:${d.inputLine}` : ''}: ${d.severity}: ${d.message}`)
+    .join('\n')
+}
+
+/** `calx import`: returns the exit code. */
+function runImport(
+  file: string | undefined,
+  values: { table?: string; into?: string; delimiter?: string; dates?: string },
+  out: (s: string) => void,
+  err: (s: string) => void,
+): number {
+  if (!file) {
+    err('Say which file to import: calx import data.csv (or - to read pasted cells).')
+    return 1
+  }
+  const name = values.table ?? (file === '-' ? undefined : basename(file, extname(file)))
+  if (!name) {
+    err('Say what to call the table: calx import - --table expenses')
+    return 1
+  }
+  const delimiter = values.delimiter === undefined ? undefined : DELIMITERS[values.delimiter]
+  if (values.delimiter !== undefined && !delimiter) {
+    err('--delimiter is one of comma, tab or semicolon.')
+    return 1
+  }
+  if (values.dates !== undefined && values.dates !== 'dmy' && values.dates !== 'mdy') {
+    err('--dates is dmy (day first, 16/03/2027) or mdy (month first, 03/16/2027).')
+    return 1
+  }
+
+  let text: string
+  try {
+    text = readFileSync(file === '-' ? 0 : file, 'utf8')
+  } catch {
+    err(`Can't read ${file}.`)
+    return 1
+  }
+
+  const result = tableFromDelimited(text, { name, delimiter, dates: values.dates as ImportOptions['dates'] })
+  const label = file === '-' ? 'stdin' : file
+  if (result.diagnostics.length) err(formatImportDiagnostics(label, result.diagnostics) + '\n')
+  if (!result.source) return 1
+  const hasErrors = result.diagnostics.some((d) => d.severity === 'error')
+
+  if (!values.into) {
+    out(result.source.trimEnd())
+    return hasErrors ? 1 : 0
+  }
+
+  let model: string
+  try {
+    model = readFileSync(values.into, 'utf8')
+  } catch {
+    err(`Can't read ${values.into}.`)
+    return 1
+  }
+  // The model must still work with the table added, or it is left as it was.
+  const combined = addTableToModel(model, result.source)
+  const problems = compile(combined).diagnostics.filter((d) => d.severity === 'error')
+  if (problems.length) {
+    err(formatDiagnostics(values.into, combined, problems))
+    err(`\n${values.into} was not changed. Fix the problems above, or import without --into to see the table.`)
+    return 1
+  }
+  writeFileSync(values.into, combined)
+  out(`Added table ${result.name} (${result.rows} ${result.rows === 1 ? 'row' : 'rows'}) to ${values.into}.`)
+  return 0
 }
 
 const isNumeric = (kind: string) => kind === 'money' || kind === 'number'
@@ -100,7 +182,15 @@ export function main(argv: string[], out = (s: string) => console.log(s), err = 
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } },
+      options: {
+        json: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+        version: { type: 'boolean', short: 'v' },
+        table: { type: 'string' },
+        into: { type: 'string' },
+        delimiter: { type: 'string' },
+        dates: { type: 'string' },
+      },
     })
   } catch (e) {
     err(`${(e as Error).message}\n\n${HELP}`)
@@ -111,6 +201,7 @@ export function main(argv: string[], out = (s: string) => console.log(s), err = 
   if (values.help || positionals.length === 0) return out(HELP), 0
 
   let [command, file] = positionals
+  if (command === 'import') return runImport(file, values, out, err)
   if (command !== 'run' && command !== 'check') [command, file] = ['run', command]
   if (!file) {
     err(`Say which file to ${command}: calx ${command} model.calx`)

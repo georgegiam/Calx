@@ -165,6 +165,29 @@ If the values disagree, that's an error, pointing at the odd ones out:
 ❌ `£4,000` and `$3,000` in the same column:
 > Can't mix currencies in the column `budget`: £ (GBP) and $ (USD) in row 2.
 
+### Bringing in rows from Excel or CSV
+
+You don't have to type the rows of a table you already have in Excel or a CSV file. `calx import data.csv` (or `tableFromDelimited` from JavaScript) writes the `table name(columns):` block for you; `calx import - --table name` reads cells copied from Excel, which are separated by tabs.
+
+- The **heading line** gives the column names, made to follow the name rules: `Budget source` → `budget_source`, `2027 total` → `col_2027_total`. A heading that is empty, repeated or a reserved word gets a new name, and you are told.
+- Each **cell** becomes the value it looks like:
+
+| In the file | In the table |
+|---|---|
+| `£1,500`, `-£300`, `(£1,500)`, `12 €` | `£1,500`, `-£300`, `-£1,500`, `€12` |
+| `1500`, `3.5`, `15%` | `1,500`, `3.5`, `15%` |
+| `2027-03-16`, `16/03/2027`, `16 Mar 2027` | `16 Mar 2027` |
+| `yes`, `no`, `TRUE`, `FALSE` | `yes`, `no` |
+| an empty cell | `blank` |
+| anything else | text in quotes, like `"Hotel"` |
+
+- **Dates with slashes** are read day first (`16/03/2027`), unless a date in the same column only works month first (`03/16/2027`). When every date in a column could be either, Calx says which way it read them. Choose with `--dates dmy` or `--dates mdy`.
+- In a column that is **mostly text**, every cell stays text, so references like `123` keep their quotes. Numbers with leading zeros, like `00123`, are codes, so their whole column is text.
+- Text can't hold `"` or line breaks, so these become `'` and spaces, and you are told.
+- When a column's cells don't agree, the table is still written and the cells are reported with the [messages above](#each-column-has-one-kind) and the line of the file they came from.
+
+This is a one-off conversion: the rows become part of the model, and later changes to the file don't change it (see [decision 7](#11-decisions)).
+
 ### Blank values
 
 A value written `blank` is empty. You can test for it with `= blank` and `<> blank`.
@@ -379,7 +402,7 @@ The design choices behind version 2, made on 2026-12-12.
 4. **Function names are no longer reserved.** A name followed by `(` is the function; anywhere else it is a value. So `month = 3` and `MONTH(date)` both work (see [Compatibility](#10-compatibility-with-version-1)).
 5. **Linking tables comes later (version 2.1).** That's a column that must hold one of the values from another table, like a dropdown of conference names. Until then, the [typo warning](#typo-warning) catches most mistakes.
 6. **`TODAY()` is added.** Whenever a model uses it, the results show the date they were worked out on (see [Dates](#7-dates)).
-7. **Pasting from Excel comes later.** It turns copied cells (separated by tabs) into `row(…)` lines. It's an editor feature, not part of the language.
+7. **Bringing in data from Excel is a tool, not part of the language.** `calx import` and `tableFromDelimited` turn CSV or copied cells (separated by tabs) into `row(…)` lines once (see [Bringing in rows from Excel or CSV](#bringing-in-rows-from-excel-or-csv)). There is no `table name from "file.csv"`: a model holds its own data. (Decided on 2026-12-14.)
 
 ---
 

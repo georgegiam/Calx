@@ -37,6 +37,16 @@ export { columnId, isTableCall, refId, tableArgument, type Analysis, type NameIn
 export { evaluate, type Evaluation } from './evaluator.ts'
 export { dateParts } from './lexer.ts'
 
+// Turning CSV or cells copied from Excel into a `table name(columns):` block.
+export {
+  addTableToModel,
+  isReservedName,
+  tableFromDelimited,
+  type ImportDiagnostic,
+  type ImportOptions,
+  type ImportResult,
+} from './import.ts'
+
 /** Checks and works out a model. `options.today` sets the day `TODAY()` gives (for tests). */
 export function compile(source: string, options: EvaluateOptions = {}): CompileOutput {
   const parsed = parse(source)

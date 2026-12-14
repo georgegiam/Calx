@@ -64,7 +64,7 @@ const NO_TIMELINE_MESSAGE =
   '`each month:` needs a timeline. Add a line like `timeline monthly from 2027-01 to 2027-12` under the `model` line.'
 
 /** Words Calx uses itself that arrive from the lexer as names. */
-const RESERVED_WORDS = new Set([
+export const RESERVED_WORDS = new Set([
   'previous',
   'month_number',
   'this_month',
