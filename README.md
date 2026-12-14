@@ -41,11 +41,13 @@ Calx files end in `.calx`. The name comes from the Latin *calx*, a small stone u
 
 ## Try it
 
-You need [Node.js](https://nodejs.org) 20 or later. Calx isn't on npm yet, so install it from GitHub:
+You need [Node.js](https://nodejs.org) 20 or later. Install it from npm:
 
 ```sh
-npm install -g github:georgegiam/Calx
+npm install -g calx-lang
 ```
+
+The package is called `calx-lang`; the command it installs is `calx`.
 
 Then work out a model:
 
