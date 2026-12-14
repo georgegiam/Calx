@@ -26,7 +26,7 @@ import type {
   YearMonth,
 } from './ast.ts'
 import { tokenize, type SectionName, type Token } from './lexer.ts'
-import { readStyle, type CellStyle } from './styles.ts'
+import { readStyle, type CellStyle, type NumberFormat } from './styles.ts'
 import type { Diagnostic } from './types.ts'
 
 export interface ParseOutput {
@@ -650,16 +650,15 @@ function parseFormatLine(line: Token[]): FormatRule {
   const styleTokens = line.slice(colonAt + 1)
   if (styleTokens.length === 0) throw new LineError(spanOf(colon), `Say how to format it after \`:\`, like ${FORMAT_EXAMPLE}.`)
   const style: CellStyle = {}
+  const number: NumberFormat = {}
   let words: Token[] = []
   const finish = (after: Token): void => {
     if (words.length === 0) throw new LineError(spanOf(after), `Something is missing after \`${after.text}\`.`)
-    const bad = words.find((w) => w.kind !== 'name' && !isKeyword(w, 'not'))
-    if (bad) throw new LineError(spanOf(bad), `\`${bad.text}\` isn't a style. Use words like \`bold\`, \`red\` or \`fill yellow\`, separated by commas.`)
-    const problem = readStyle(
-      words.map((w) => w.text),
-      style,
-    )
-    if (problem) throw new LineError(join(spanOf(words[0]), spanOf(words[words.length - 1])), problem)
+    // A number may start `2 decimals`; `readStyle` says if it is anywhere else.
+    const bad = words.find((w) => w.kind !== 'name' && !isKeyword(w, 'not') && w.kind !== 'number')
+    if (bad) throw new LineError(spanOf(bad), `\`${bad.text}\` isn't a style. Use words like \`bold\`, \`red\`, \`fill yellow\` or \`2 decimals\`, separated by commas.`)
+    const problem = readStyle(words.flatMap(formatWords), style, number)
+    if (problem) throw new LineError(join(spanOf(words[0]), spanWithLabel(words[words.length - 1])), problem)
     words = []
   }
   let last = colon
@@ -679,9 +678,25 @@ function parseFormatLine(line: Token[]): FormatRule {
     ...(columnExpr && { column: columnExpr }),
     ...(where && { where }),
     style,
-    styleSpan: join(spanOf(styleTokens[0]), spanOf(styleTokens[styleTokens.length - 1])),
-    span: lineSpan(line),
+    ...(Object.keys(number).length > 0 && { number }),
+    styleSpan: join(spanOf(styleTokens[0]), spanWithLabel(styleTokens[styleTokens.length - 1])),
+    span: join(spanOf(line[0]), spanWithLabel(line[line.length - 1])),
   }
+}
+
+/**
+ * The words of one style. The lexer reads `2 decimals` as the number 2 with
+ * the label `decimals` (like `300 cups`), so the label's words are put back.
+ */
+function formatWords(token: Token): string[] {
+  if (token.kind === 'number' && token.label) return [token.text, ...token.label.text.split(/\s+/)]
+  return [token.text]
+}
+
+/** A token's span including its label, so `2 decimals` is marked whole. */
+function spanWithLabel(token: Token): Span {
+  const label = token.kind === 'number' || token.kind === 'money' ? token.label : undefined
+  return label ? { ...spanOf(token), endColumn: label.endColumn } : spanOf(token)
 }
 
 /**
@@ -756,17 +771,28 @@ function parseExpression(tokens: Token[], before?: Token): Expr {
   }
 
   const parseComparison = (): Expr => {
-    const left = parseAdditive()
+    const left = parseConcat()
     const opToken = peek()
     const op = opToken && COMPARE[opToken.kind]
     if (opToken === undefined || op === undefined) return left
     next()
-    const right = parseAdditive()
+    const right = parseConcat()
     const again = peek()
     if (again !== undefined && COMPARE[again.kind] !== undefined) {
       throw new LineError(join(left.span, spanOf(again)), CHAIN_MESSAGE)
     }
     return { kind: 'compare', op, left, right, opSpan: spanOf(opToken), span: join(left.span, right.span) }
+  }
+
+  /** `&` comes after `+ −` and before comparisons, as in Excel: `"Total: " & a + b`. */
+  const parseConcat = (): Expr => {
+    let left = parseAdditive()
+    for (let token = peek(); token?.kind === 'amp'; token = peek()) {
+      next()
+      const right = parseAdditive()
+      left = { kind: 'concat', left, right, opSpan: spanOf(token), span: join(left.span, right.span) }
+    }
+    return left
   }
 
   const parseAdditive = (): Expr => {

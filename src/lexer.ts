@@ -20,6 +20,7 @@ export type SimpleKind =
   | 'star'
   | 'slash'
   | 'caret'
+  | 'amp'
   | 'gt'
   | 'lt'
   | 'ge'
@@ -107,6 +108,7 @@ const SINGLE_CHAR: Record<string, SimpleKind> = {
   '/': 'slash',
   '÷': 'slash',
   '^': 'caret',
+  '&': 'amp',
   '>': 'gt',
   '<': 'lt',
   '=': 'eq',

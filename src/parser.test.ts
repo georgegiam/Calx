@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Expr, Program } from './ast.ts'
 import { parse } from './parser.ts'
+import { mergeNumberFormats, styleText } from './styles.ts'
 
 const HEADER = 'model "Test"\ntimeline monthly from 2027-01 to 2027-12\n'
 
@@ -34,6 +35,8 @@ function show(expr: Expr): string {
       return `(${expr.name}${expr.args.map((a) => ` ${show(a)}`).join('')})`
     case 'unary':
       return `(${expr.op} ${show(expr.operand)})`
+    case 'concat':
+      return `(& ${show(expr.left)} ${show(expr.right)})`
     case 'arithmetic':
     case 'compare':
     case 'logical':
@@ -170,6 +173,11 @@ describe('order of operations', () => {
     ['month_number = 1', '(eq month_number 1)'],
     ['price <> £15', '(ne price £15)'],
     ['month_number <= 6 months and profit > 0', '(and (le month_number 6) (gt profit 0))'],
+    // `&` comes after + − and before comparisons, as in Excel.
+    ['"a" & b + 1', '(& "a" (add b 1))'],
+    ['a & b & c', '(& (& a b) c)'],
+    ['a & b = "ab"', '(eq (& a b) "ab")'],
+    ['£15 per cup & "x"', '(& £15 "x")'],
   ])('%s', (source, expected) => {
     expect(tree(source)).toBe(expected)
   })
@@ -471,5 +479,77 @@ describe('wording', () => {
     const all = FIXTURES.flatMap((source) => messages(source))
     expect(all.length).toBeGreaterThan(20)
     for (const message of all) expect(message).not.toMatch(/token|unexpected|EOF|parse/i)
+  })
+})
+
+describe('number formats in format:', () => {
+  /** The format rule for `x: <styles>`. */
+  const rule = (styles: string) => program(`model "T"\n\nsummary:\n  x = 1\n\nformat:\n  x: ${styles}\n`).formats[0]
+  /** The messages for `x: <styles>`. */
+  const formatMessages = (styles: string) => messages(`model "T"\n\nsummary:\n  x = 1\n\nformat:\n  x: ${styles}\n`)
+
+  it('reads decimals, percent, negatives and thousands separators', () => {
+    expect(rule('2 decimals').number).toEqual({ decimals: 2 })
+    expect(rule('1 decimal').number).toEqual({ decimals: 1 })
+    expect(rule('0 decimals').number).toEqual({ decimals: 0 })
+    expect(rule('percent, 1 decimal').number).toEqual({ percent: true, decimals: 1 })
+    expect(rule('not percent').number).toEqual({ percent: false })
+    expect(rule('negatives in brackets').number).toEqual({ negatives: 'brackets' })
+    expect(rule('negatives with minus').number).toEqual({ negatives: 'minus' })
+    expect(rule('no thousands separator').number).toEqual({ thousands: false })
+    expect(rule('thousands separator').number).toEqual({ thousands: true })
+  })
+
+  it('leaves the style empty when a line only has a number format', () => {
+    const r = rule('2 decimals')
+    expect(r.style).toEqual({})
+    expect(r.styleSpan).toEqual({ line: 7, column: 6, endColumn: 16 })
+  })
+
+  it('mixes number formats and styles on one line', () => {
+    const r = rule('0 decimals, bold, Negatives In Brackets, fill light yellow')
+    expect(r.style).toEqual({ bold: true, fill: 'light yellow' })
+    expect(r.number).toEqual({ decimals: 0, negatives: 'brackets' })
+  })
+
+  it('has no number format on a style-only line', () => {
+    expect(rule('bold')).not.toHaveProperty('number')
+  })
+
+  it('writes number formats back as Calx code', () => {
+    const r = rule('bold, negatives in brackets, 1 decimal, percent, no thousands separator')
+    expect(styleText(r.style, r.number)).toBe('percent, 1 decimal, negatives in brackets, no thousands separator, bold')
+    expect(styleText({}, { decimals: 2, thousands: true, negatives: 'minus' })).toBe('2 decimals, negatives with minus, thousands separator')
+    expect(styleText({ bold: true })).toBe('bold')
+  })
+
+  it('merges number formats like styles: later keys win', () => {
+    expect(mergeNumberFormats({ percent: true, decimals: 2 }, { decimals: 1, negatives: undefined })).toEqual({ percent: true, decimals: 1 })
+    expect(mergeNumberFormats(undefined, { thousands: false })).toEqual({ thousands: false })
+  })
+
+  it('explains number formats written wrong', () => {
+    expect(formatMessages('decimals')).toEqual(['Say how many decimals, like `2 decimals`.'])
+    expect(formatMessages('two decimals')).toEqual(['Say how many decimals, like `2 decimals`.'])
+    expect(formatMessages('2.5 decimals')).toEqual(['The number of decimals is a whole number from 0 to 10, like `2 decimals`.'])
+    expect(formatMessages('11 decimals')).toEqual(['The number of decimals is a whole number from 0 to 10, like `2 decimals`.'])
+    expect(formatMessages('2')).toEqual(['After `2` goes `decimals`, like `2 decimals`.'])
+    expect(formatMessages('2 decimels')).toEqual(["I don't know the style `2 decimels`. Did you mean `2 decimals`?"])
+    expect(formatMessages('percent 1 decimal')).toEqual(['`percent` goes on its own. Put other formats after a comma, like `percent, 1 decimal`.'])
+    expect(formatMessages('negatives in red')).toEqual(['Write `negatives in brackets`, or `negatives with minus` for a minus sign again.'])
+    expect(formatMessages('thousands')).toEqual(['Write `thousands separator`, or `no thousands separator` to leave the commas out.'])
+    expect(formatMessages('no thousands')).toEqual(['Write `thousands separator`, or `no thousands separator` to leave the commas out.'])
+    expect(formatMessages('£2 decimals')).toEqual(['`£2` isn\'t a style. Use words like `bold`, `red`, `fill yellow` or `2 decimals`, separated by commas.'])
+  })
+
+  it('marks the whole number format, label included', () => {
+    const [d] = parse(`model "T"\n\nsummary:\n  x = 1\n\nformat:\n  x: bold, 11 decimals\n`).diagnostics
+    expect(d).toMatchObject({ line: 7, column: 12, endColumn: 23 })
+  })
+
+  it('keeps "Did you mean" working, with the new words', () => {
+    expect(formatMessages('bolt')).toEqual(["I don't know the style `bolt`. Did you mean `bold`?"])
+    expect(formatMessages('percnt')).toEqual(["I don't know the style `percnt`. Did you mean `percent`?"])
+    expect(formatMessages('no fil')).toEqual(['Use `no fill` to take a fill away, `no colour` for the text colour, or `no thousands separator`.'])
   })
 })

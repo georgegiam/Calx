@@ -1,7 +1,7 @@
 // Shared types for the Calx engine. This folder must not import React or touch
 // the DOM: it has to run in Node and later be compiled to Excel.
 
-import type { CellStyle } from './styles.ts'
+import type { CellStyle, NumberFormat } from './styles.ts'
 
 /** Currencies a money value can be in (spec §8 Money: `£`, `$`, `€`). */
 export type Currency = 'GBP' | 'USD' | 'EUR'
@@ -104,7 +104,14 @@ export interface FormatResult {
   target: string
   /** Set for `table.column`. */
   column?: string
+  /** `{}` when the line only has a number format. */
   style: CellStyle
+  /**
+   * How the line shows numbers (`2 decimals`, `percent`, …), when it says.
+   * Only money and plain-number cells take it; in a whole-table line, other
+   * columns ignore it. `numberFormatFor` (format.ts) merges the lines for one cell.
+   */
+  number?: NumberFormat
   /**
    * Set when the line has `where`: for a table, one entry per row; for a
    * monthly value, one per month; for an input or summary value, one entry.

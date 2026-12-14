@@ -344,6 +344,28 @@ describe('function calls', () => {
       'OR(ok)',
       'NOT(ok)',
       'PMT(5%/12, 60, y)',
+      'CONCAT("Paid ", y, ok)',
+      'LEFT("abc")',
+      'LEFT("abc", 2)',
+      'RIGHT("abc", 1)',
+      'MID("abc", 2, 1)',
+      'LEN("abc")',
+      'UPPER("abc")',
+      'LOWER("abc")',
+      'TRIM(" abc ")',
+      'CONTAINS("abc", "B")',
+      'MEDIAN(y, y, y)',
+      'ROUNDUP(y, 0)',
+      'ROUNDDOWN(y, 0)',
+      'MOD(y, 2)',
+      'FV(1%, 12, -y)',
+      'FV(1%, 12, -y, -y)',
+      'PV(1%, 12, -y)',
+      'NPV(8%, -y, y, y)',
+      'RATE(12, -y, y)',
+      'EDATE(16 Mar 2027, 1)',
+      'EOMONTH(16 Mar 2027, 0)',
+      'DAYS(16 Mar 2027, 01 Jan 2027)',
     ]) {
       expect(errors(expr), expr).toEqual([])
     }
@@ -394,6 +416,25 @@ describe('function calls', () => {
       ['NOT(ok, ok)', '`NOT` needs 1 value: a true/false value.'],
       ['PMT(1%, 12)', '`PMT` needs 3 values: the rate, the number of periods and the amount borrowed.'],
       ['PMT(1%, 12, y, y)', '`PMT` needs 3 values: the rate, the number of periods and the amount borrowed.'],
+      ['LEFT()', '`LEFT` needs 1 or 2 values: the text and how many characters (1 if left out).'],
+      ['RIGHT("a", 1, 2)', '`RIGHT` needs 1 or 2 values: the text and how many characters (1 if left out).'],
+      ['MID("abc", 2)', '`MID` needs 3 values: the text, the position of the first character (1 for the start) and how many characters.'],
+      ['LEN()', '`LEN` needs 1 value: the text.'],
+      ['CONTAINS("abc")', '`CONTAINS` needs 2 values: the text and the part to look for.'],
+      ['MOD(y)', '`MOD` needs 2 values: the number and what to divide it by.'],
+      ['ROUNDUP(y)', '`ROUNDUP` needs 2 values: the number and how many decimal places.'],
+      [
+        'FV(1%, 12)',
+        '`FV` needs 3 or 4 values: the rate, the number of periods, the payment per period and the amount at the start (0 if left out).',
+      ],
+      ['PV(1%, 12, y, y)', '`PV` needs 3 values: the rate, the number of periods and the payment per period.'],
+      ['RATE(12, y)', '`RATE` needs 3 values: the number of periods, the payment per period and the amount borrowed.'],
+      [
+        'NPV(8%)',
+        '`NPV` needs at least 2 values: the rate and the cash flows, or the rate and a column like `NPV(8%, project.cash_flow)`.',
+      ],
+      ['EDATE(16 Mar 2027)', '`EDATE` needs 2 values: a date and how many months to move it.'],
+      ['DAYS(16 Mar 2027)', '`DAYS` needs 2 values: the end date and the start date.'],
     ]
     for (const [expr, message] of cases) {
       expect(monthly(expr), expr).toEqual([
@@ -406,10 +447,16 @@ describe('function calls', () => {
     expect(errors('round(y)')).toEqual(['`ROUND` needs 2 values: the number and how many decimal places.'])
   })
 
-  it('reports zero values to SUM, MIN, MAX, AND and OR', () => {
-    for (const name of ['SUM', 'MIN', 'MAX', 'AND', 'OR']) {
+  it('reports zero values to SUM, MIN, MAX, AND, OR, CONCAT and MEDIAN', () => {
+    for (const name of ['SUM', 'MIN', 'MAX', 'AND', 'OR', 'CONCAT', 'MEDIAN']) {
       expect(errors(`${name}()`), name).toEqual([`\`${name}\` needs at least 1 value.`])
     }
+  })
+
+  it('says what to write when COUNTA or IRR is not given a column', () => {
+    expect(errors('COUNTA(y)')).toEqual(["`COUNTA` counts the cells of a column that aren't blank, like `COUNTA(expenses.paid)`."])
+    expect(errors('IRR(y)')).toEqual(['`IRR` works on a column of cash flows, like `IRR(project.cash_flow)`, with the first one today.'])
+    expect(errors('IRR()')).toEqual(['`IRR` works on a column of cash flows, like `IRR(project.cash_flow)`, with the first one today.'])
   })
 
   it('checks calls in inputs and checks too', () => {
@@ -430,6 +477,8 @@ const USD: Unit = { kind: 'money', currency: 'USD' }
 const EUR: Unit = { kind: 'money', currency: 'EUR' }
 const NUMBER: Unit = { kind: 'number' }
 const BOOL: Unit = { kind: 'bool' }
+const TEXT: Unit = { kind: 'text' }
+const DATE: Unit = { kind: 'date' }
 
 function analysed(source: string): ReturnType<typeof analyse> {
   const parsed = parse(source)
@@ -685,6 +734,146 @@ describe('units: functions', () => {
   })
 })
 
+describe('units: text', () => {
+  it('& and CONCAT join any values as text', () => {
+    expectUnits([
+      ['"Total: " & price', TEXT],
+      ['count & " cups"', TEXT],
+      ['ok & 16 Mar 2027 & blank', TEXT],
+      ['CONCAT("Order ", count, ok)', TEXT],
+    ])
+  })
+
+  it('& comes after + and before comparisons, as in Excel', () => {
+    expectUnits([
+      ['"a" & 1 + 2', TEXT],
+      ['"a" & "b" = "ab"', BOOL],
+    ])
+  })
+
+  it('still checks each side of &', () => {
+    expectPartError('"Total: " & (price + count)', '(price + count)', "Can't add money (`price`) to a plain number (`count`). Did you mean × ?")
+  })
+
+  it('follows the unit rule of each text function', () => {
+    expectUnits([
+      ['LEFT("abc")', TEXT],
+      ['RIGHT("abc", 2)', TEXT],
+      ['MID("abc", 2, 1)', TEXT],
+      ['LEN("abc")', NUMBER],
+      ['UPPER("abc")', TEXT],
+      ['LOWER("abc")', TEXT],
+      ['TRIM("abc")', TEXT],
+      ['CONTAINS("abc", "b")', BOOL],
+      ['LEN(blank)', NUMBER],
+    ])
+  })
+
+  it('reports values that are not text', () => {
+    expectPartError('LEN(price)', 'price', '`LEN` needs text, but `price` is money.')
+    expectPartError('UPPER(count)', 'count', '`UPPER` needs text, but `count` is a plain number.')
+    expectPartError('CONTAINS("abc", ok)', 'ok', '`CONTAINS` needs text, but `ok` is true/false.')
+    expectPartError('LEFT(16 Mar 2027, 2)', '16 Mar 2027', '`LEFT` needs text, but `16 Mar 2027` is a date.')
+    expectPartError('LEFT("abc", "2")', '"2"', 'The 2nd value of `LEFT` must be a plain number, but `"2"` is text.')
+  })
+})
+
+describe('units: new number, finance and date functions', () => {
+  it('follows each function’s unit rule', () => {
+    expectUnits([
+      ['MEDIAN(price, cost, £2)', GBP],
+      ['MEDIAN(count, 3)', NUMBER],
+      ['ROUNDUP(price, 0)', GBP],
+      ['ROUNDDOWN(count, -2)', NUMBER],
+      ['MOD(price, 3)', GBP],
+      ['MOD(price, cost)', GBP],
+      ['MOD(count, 7)', NUMBER],
+      ['MOD(usd, 0)', USD],
+      ['FV(5%/12, 12, -price)', GBP],
+      ['FV(5%/12, 12, -price, -£1,000)', GBP],
+      ['PV(5%/12, 12, -price)', GBP],
+      ['NPV(8%, -£1,000, price, cost)', GBP],
+      ['RATE(12, -price, £1,000)', NUMBER],
+      ['EDATE(16 Mar 2027, count)', DATE],
+      ['EOMONTH(16 Mar 2027, -1)', DATE],
+      ['DAYS(16 Mar 2027, 01 Jan 2027)', NUMBER],
+    ])
+  })
+
+  it('reports values of the wrong unit', () => {
+    expectPartError('MEDIAN(price, ok)', 'ok', '`MEDIAN` works with money or plain numbers, but `ok` is true/false.')
+    expectPartError('ROUNDUP(price, £1)', '£1', 'The 2nd value of `ROUNDUP` must be a plain number, but `£1` is money.')
+    expectPartError('MOD(price, usd)', 'usd', "Can't mix currencies: £ (GBP) and $ (USD).")
+    expectPartError(
+      'MOD(count, price)',
+      'price',
+      'All values in `MOD` must have the same unit, but `count` is a plain number and `price` is money.',
+    )
+    expectPartError('FV(price, 12, -cost)', 'price', 'The 1st value of `FV` must be a plain number, but `price` is money.')
+    expectPartError('FV(1%, 12, -price, usd)', 'usd', "Can't mix currencies: £ (GBP) and $ (USD).")
+    expectPartError(
+      'RATE(12, price, 1000)',
+      '1000',
+      'All values in `RATE` must have the same unit, but `price` is money and `1000` is a plain number. Did you mean £1,000?',
+    )
+    expectPartError('NPV(8%, price, usd)', 'usd', "Can't mix currencies: £ (GBP) and $ (USD).")
+    expectPartError('EDATE(price, 1)', 'price', '`EDATE` needs a date, but `price` is money.')
+    expectPartError('DAYS(16 Mar 2027, count)', 'count', '`DAYS` needs a date, but `count` is a plain number.')
+  })
+})
+
+describe('new functions on table columns', () => {
+  const TABLE = `table project(year, flow, note):
+  row(2027, -£1,000, "start")
+  row(2028, £300, blank)
+  row(2029, £400, "late")
+`
+  const body = (summary: string): string => `${TABLE}summary:\n${summary}`
+
+  it('takes a column like SUM does, with where', () => {
+    const { diagnostics: found, units } = analysed(
+      HEADER +
+        body(
+          '  irr = IRR(project.flow)\n  npv = NPV(8%, project.flow where year > 2027)\n  middle = MEDIAN(project.flow)\n  notes = COUNTA(project.note)\n',
+        ),
+    )
+    expect(found).toEqual([])
+    expect(units.get('irr')).toEqual(NUMBER)
+    expect(units.get('npv')).toEqual(GBP)
+    expect(units.get('middle')).toEqual(GBP)
+    expect(units.get('notes')).toEqual(NUMBER)
+  })
+
+  it('needs a column, not just the table', () => {
+    expect(messages(body('  n = COUNTA(project)\n'))).toEqual(['`COUNTA` needs a column, like `COUNTA(project.year)`.'])
+    expect(messages(body('  n = NPV(8%, project)\n'))).toEqual(['`NPV` needs a column, like `NPV(8%, project.year)`.'])
+  })
+
+  it('needs a column of money or plain numbers for IRR, NPV and MEDIAN', () => {
+    expect(messages(body('  n = IRR(project.note)\n'))).toEqual([
+      '`IRR` works with money or plain numbers, but `project.note` is text.',
+    ])
+    expect(messages(body('  n = MEDIAN(project.note)\n'))).toEqual([
+      '`MEDIAN` works with money or plain numbers, but `project.note` is text.',
+    ])
+  })
+
+  it('needs a plain rate before the NPV column', () => {
+    expect(messages(body('  rate = £1\n  n = NPV(rate, project.flow)\n'))).toEqual([
+      'The 1st value of `NPV` must be a plain number, but `rate` is money.',
+    ])
+  })
+
+  it('wants the column alone, or after the NPV rate', () => {
+    expect(messages(body('  n = MEDIAN(project.flow, £1)\n'))).toEqual([
+      'When `MEDIAN` works on a table, give it only that, like `MEDIAN(expenses.amount)`.',
+    ])
+    expect(messages(body('  n = NPV(8%, £1, project.flow)\n'))).toEqual([
+      'When `NPV` works on a table, give it the rate first and the column last, like `NPV(8%, project.cash_flow)`.',
+    ])
+  })
+})
+
 describe('units: previous', () => {
   const body = (start: string): string =>
     `inputs:\n  start_cash = £10,000\neach month:\n  profit = £500\n  cash = previous(cash${start}) + profit\n`
@@ -750,6 +939,31 @@ describe('units: one mistake, one error', () => {
     ])
     expect(errorsOnly('each month:\n  a = b + £1\n  b = a × 2\n').map((d) => d.message)).toEqual([
       '`a` → `b` → `a` depend on each other.',
+    ])
+  })
+})
+
+describe('number formats in format:', () => {
+  const formatErrors = (body: string): string[] => messages(body).filter((m) => !m.includes('never used'))
+  const TABLE = 'table expenses(item, cost, due, paid):\n  row("Rent", £1,200, 01 Jan 2027, yes)\n\n'
+
+  it('allows them on money and numbers', () => {
+    expect(formatErrors(`inputs:\n  rate = 4%\n  price = £3\n${TABLE}format:\n  rate: percent, 1 decimal\n  price: 2 decimals\n  expenses.cost: negatives in brackets\n  expenses: 0 decimals\n`)).toEqual([])
+  })
+
+  it('rejects them on one text, true/false or date value or column', () => {
+    expect(formatErrors(`inputs:\n  name = "Café"\n${TABLE}format:\n  name: 2 decimals\n  expenses.item: 2 decimals\n  expenses.paid: percent\n  expenses.due: 0 decimals\n`)).toEqual([
+      'Number formats like `2 decimals` are for money and numbers, but `name` is text.',
+      'Number formats like `2 decimals` are for money and numbers, but `expenses.item` is text.',
+      'Number formats like `2 decimals` are for money and numbers, but `expenses.paid` is true/false.',
+      'Number formats like `2 decimals` are for money and numbers, but `expenses.due` is a date.',
+    ])
+  })
+
+  it('warns about percent on money', () => {
+    const found = diagnostics('inputs:\n  price = £3\nformat:\n  price: percent\n').filter((d) => !d.message.includes('never used'))
+    expect(found.map((d) => [d.severity, d.message])).toEqual([
+      ['warning', '`percent` is for plain numbers like rates, but `price` is money, so it will show without its currency sign.'],
     ])
   })
 })

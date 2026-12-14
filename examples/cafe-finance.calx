@@ -1,0 +1,42 @@
+# Should we open a second café? Five years of cash flows, appraised the way
+# Excel would: IRR, NPV at our hurdle rate, and a savings pot on the side.
+model "Second café appraisal"
+
+inputs:
+  hurdle_rate  = 8% a year
+  savings      = £500 per month
+  savings_rate = 4% a year
+  lease_start  = 01 Mar 2027
+
+table plan(year, cash_flow, note):
+  row(2027, -£60,000, "Fit-out and   equipment")
+  row(2028, £16,000,  "First full year")
+  row(2029, £19,000,  blank)
+  row(2030, £22,000,  blank)
+  row(2031, £25,000,  "lease renewal")
+
+  label = year & ": " & IF(note = blank, "-", TRIM(note))
+
+summary:
+  irr          = IRR(plan.cash_flow)
+  # Excel's NPV discounts every value, so today's outlay is added on its own.
+  npv          = NPV(hurdle_rate, plan.cash_flow where year > 2027) + SUM(plan.cash_flow where year = 2027)
+  typical_year = MEDIAN(plan.cash_flow where year > 2027)
+  noted_years  = COUNTA(plan.note)
+  rainy_day    = FV(savings_rate / 12, 60, -savings)
+  lease_review = EDATE(lease_start, 36)
+  first_rent   = EOMONTH(lease_start, 0)
+  headline     = "IRR of " & ROUND(irr × 100, 1) & "% against a hurdle of " & hurdle_rate × 100 & "%"
+
+checks:
+  irr > hurdle_rate                        "The café beats our hurdle rate"
+  npv > 0                                  "It adds value at the hurdle rate"
+  plan: NOT(CONTAINS(label, "  "))         "Labels have no double spaces"
+
+format:
+  plan.year:       no thousands separator
+  plan.cash_flow:  negatives in brackets
+  irr:             percent, 1 decimal, bold
+  hurdle_rate:     percent
+  savings_rate:    percent
+  npv:             0 decimals, bold

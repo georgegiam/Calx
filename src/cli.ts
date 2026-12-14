@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { parseArgs } from 'node:util'
 import { compile, type CompileOutput, type Diagnostic, type ModelResult } from './index.ts'
-import { formatCell, formatDay, formatMonth, formatValue } from './format.ts'
+import { formatCell, formatDay, formatMonth, formatValue, numberFormatFor } from './format.ts'
 import { addTableToModel, tableFromDelimited, type ImportDiagnostic, type ImportOptions } from './import.ts'
 
 const HELP = `Calx: models and lists written as text.
@@ -148,22 +148,29 @@ export function formatResult(result: ModelResult): string {
   const parts: string[] = [result.name]
   if (result.workedOutOn) parts.push(`Worked out on ${formatDay(result.workedOutOn)}`)
 
+  // Number formats from the `format:` section (`2 decimals`, `percent`, …).
+  const formats = result.formats
   const values = (title: string, list: ModelResult['inputs']) => {
     if (!list.length) return
-    const rows = list.map((v) => [v.name, formatValue(v.value, v.unit).text])
+    const rows = list.map((v) => [v.name, formatValue(v.value, v.unit, numberFormatFor(formats, v.name)).text])
     parts.push(`${title}\n${grid(['name', 'value'], rows, [false, true])}`)
   }
 
   values('Inputs', result.inputs)
   for (const table of result.tables) {
     const header = table.columns.map((c) => c.name)
-    const rows = table.rows.map((row) => row.map((v, c) => formatCell(v, table.columns[c].unit).text))
+    const rows = table.rows.map((row, r) =>
+      row.map((v, c) => formatCell(v, table.columns[c].unit, numberFormatFor(formats, table.name, table.columns[c].name, r)).text),
+    )
     parts.push(`Table ${table.name}\n${grid(header, rows, table.columns.map((c) => isNumeric(c.unit.kind)))}`)
   }
   values('Summary', result.summary)
   if (result.series.length && result.months.length) {
     const header = ['month', ...result.series.map((s) => s.name)]
-    const rows = result.months.map((m, i) => [formatMonth(m), ...result.series.map((s) => formatValue(s.values[i], s.unit).text)])
+    const rows = result.months.map((m, i) => [
+      formatMonth(m),
+      ...result.series.map((s) => formatValue(s.values[i], s.unit, numberFormatFor(formats, s.name, undefined, i)).text),
+    ])
     parts.push(`Each month\n${grid(header, rows, [false, ...result.series.map((s) => isNumeric(s.unit.kind))])}`)
   }
   if (result.checks.length) parts.push(`Checks\n${formatChecks(result)}`)
