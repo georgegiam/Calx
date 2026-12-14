@@ -40,4 +40,12 @@ describe('closestName', () => {
   it('breaks ties by order', () => {
     expect(closestName('cats', ['bats', 'hats'])).toBe('bats')
   })
+
+  it('takes a number of edits allowed', () => {
+    expect(closestName('cost', names, 0)).toBeUndefined()
+    expect(closestName('PRICE', names, 0)).toBe('price')
+    expect(closestName('revnue', names, 1)).toBe('revenue')
+    expect(closestName('rvnue', names, 1)).toBeUndefined()
+    expect(closestName('rvnue', names, 2)).toBe('revenue')
+  })
 })

@@ -20,12 +20,15 @@ export function editDistance(a: string, b: string): number {
  *
  * A candidate that differs only in case always wins. Otherwise the closest
  * candidate is suggested if it is at most `min(2, floor(length / 3))` edits
- * away, so very short names never get a guess. Ties go to the earlier
- * candidate.
+ * away, so very short names never get a guess. Pass `allowed` to set a
+ * different number of edits. Ties go to the earlier candidate.
  */
-export function closestName(name: string, candidates: Iterable<string>): string | undefined {
+export function closestName(
+  name: string,
+  candidates: Iterable<string>,
+  allowed = Math.min(2, Math.floor(name.length / 3)),
+): string | undefined {
   const lower = name.toLowerCase()
-  const allowed = Math.min(2, Math.floor(name.length / 3))
   let best: string | undefined
   let bestDistance = Infinity
   for (const candidate of candidates) {
