@@ -24,11 +24,11 @@ export type {
 
 export type { EvaluateOptions as CompileOptions } from './evaluator.ts'
 export { dateText, dayNumber, monthNumber } from './lexer.ts'
-export { formatCell, formatDay, formatMonth, formatValue, type FormattedValue } from './format.ts'
+export { formatCell, formatDay, formatMonth, formatValue, numberFormatFor, type FormattedValue } from './format.ts'
 export { parse } from './parser.ts'
 export { analyse } from './checker.ts'
-export type { CellStyle } from './styles.ts'
-export { colourHex, COLOURS, HUES, isPlain, mergeStyles, styleText } from './styles.ts'
+export type { CellStyle, NumberFormat } from './styles.ts'
+export { colourHex, COLOURS, HUES, isPlain, mergeNumberFormats, mergeStyles, styleText } from './styles.ts'
 
 // For tools that work on the syntax tree, such as editors and exporters:
 // the tree's types, what `analyse` finds, and `evaluate` on its own.

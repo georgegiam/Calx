@@ -4,7 +4,7 @@
 // so a later version can turn the same tree into Excel formulas.
 
 import type { Label } from './lexer.ts'
-import type { CellStyle } from './styles.ts'
+import type { CellStyle, NumberFormat } from './styles.ts'
 import type { Currency } from './types.ts'
 
 /**
@@ -140,8 +140,11 @@ export interface FormatRule {
   target: NameExpr
   column?: NameExpr
   where?: Expr
+  /** `{}` when the line only has a number format. */
   style: CellStyle
-  /** The styles after `:`. */
+  /** Set when the line has a number format, like `2 decimals` or `percent`. */
+  number?: NumberFormat
+  /** The styles (and number format) after `:`. */
   styleSpan: Span
   span: Span
 }
@@ -162,6 +165,7 @@ export type Expr =
   | CallExpr
   | UnaryExpr
   | ArithmeticExpr
+  | ConcatExpr
   | CompareExpr
   | LogicalExpr
 
@@ -284,6 +288,15 @@ export interface UnaryExpr {
 export interface ArithmeticExpr {
   kind: 'arithmetic'
   op: ArithmeticOp
+  left: Expr
+  right: Expr
+  opSpan: Span
+  span: Span
+}
+
+/** `a & b`: both values joined as text, as in Excel. */
+export interface ConcatExpr {
+  kind: 'concat'
   left: Expr
   right: Expr
   opSpan: Span

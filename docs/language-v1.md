@@ -463,8 +463,16 @@ inputs:
 | `*` | `×` | multiply | `customers × price` |
 | `/` | `÷` | divide | `costs ÷ customers` |
 | `^` | | power | `(1 + growth) ^ month_number` |
+| `&` | | join as text | `"Order " & order_number` |
 
 `×`, `−` and `÷` are exactly the same as `*`, `-` and `/`.
+
+`&` joins any two values into text, as in Excel. Numbers are written the way Excel's General format writes them: no currency sign, no thousands commas, up to 15 significant digits (`£1,234.50` gives `1234.5`). True/false gives `TRUE` or `FALSE`, a blank gives nothing, and a date gives `16 Mar 2027` (Excel would give its serial number, like `46462`).
+
+```
+label    = "Month " & month_number & " of 12"
+headline = "Profit: " & ROUND(profit, 0)       # like "Profit: 1235"
+```
 
 ### Minus in front
 
@@ -535,10 +543,11 @@ From first (tightest) to last:
 | 3 | `^` (right to left: `2 ^ 3 ^ 2` = `2 ^ 9` = 512) |
 | 4 | `* / × ÷` (left to right) |
 | 5 | `+ - −` (left to right: `10 − 3 − 2` = 5) |
-| 6 | comparisons `> < >= <= = <>` |
-| 7 | `not` |
-| 8 | `and` |
-| 9 | `or` |
+| 6 | `&` (left to right: `"Total: " & a + b` adds first) |
+| 7 | comparisons `> < >= <= = <>` |
+| 8 | `not` |
+| 9 | `and` |
+| 10 | `or` |
 
 ```
 1 + 2 × 3                       # 7
@@ -564,6 +573,29 @@ Function names are the Excel names and can be written in any case: `SUM`, `Sum` 
 | `OR(a, b, …)` | one or more true/false | true if any is | `OR(month_number <= 6, profit > 0)` |
 | `NOT(x)` | one true/false | the opposite | `NOT(cash < 0)` |
 | `PMT(rate, periods, present_value)` | three; `rate`, `periods` plain numbers | loan repayment per period, same unit as `present_value` | `PMT(5%/12, 60, £50,000)` → about −£943.56 |
+| `MEDIAN(a, b, …)` | one or more, all the same unit (money or plain numbers); or a column | middle value, same unit | `MEDIAN(£1, £5, £2)` → £2 |
+| `ROUNDUP(x, digits)` | two; `digits` a plain number | `x` rounded away from zero, same unit as `x` | `ROUNDUP(£3.21, 1)` → £3.30 |
+| `ROUNDDOWN(x, digits)` | two; `digits` a plain number | `x` rounded towards zero, same unit as `x` | `ROUNDDOWN(-3.9, 0)` → −3 |
+| `MOD(x, divisor)` | two; `divisor` a plain number or the unit of `x` | remainder, same unit as `x`, with the sign of `divisor` | `MOD(£10, 3)` → £1 · `MOD(-3, 2)` → 1 |
+| `COUNTA(t.column)` | a column, only | how many of its cells aren't blank, a plain number | `COUNTA(expenses.receipt)` |
+| `CONCAT(a, b, …)` | one or more of any unit | all of them joined as text, like `&` | `CONCAT("Room ", 12)` → `"Room 12"` |
+| `LEFT(text, [n])` | text; `n` a plain number, 1 if left out | the first `n` characters | `LEFT("Latte", 3)` → `"Lat"` |
+| `RIGHT(text, [n])` | text; `n` a plain number, 1 if left out | the last `n` characters | `RIGHT("INV-0042", 4)` → `"0042"` |
+| `MID(text, start, n)` | text; `start`, `n` plain numbers | `n` characters from position `start` (1 is the first) | `MID("INV-0042", 5, 2)` → `"00"` |
+| `LEN(text)` | text | how many characters, a plain number | `LEN("Latte")` → 5 |
+| `UPPER(text)`, `LOWER(text)` | text | the text in capitals, or in small letters | `UPPER("vat")` → `"VAT"` |
+| `TRIM(text)` | text | spaces at the ends removed and runs of spaces made one | `TRIM(" Oat   latte ")` → `"Oat latte"` |
+| `CONTAINS(text, part)` | two texts | true if `part` is in `text`, ignoring case (Calx only, see below) | `CONTAINS(name, "latte")` |
+| `FV(rate, periods, payment, [present_value])` | `rate`, `periods` plain numbers; `payment`, `present_value` the same unit; `present_value` 0 if left out | the balance after the last payment, same unit as `payment` | `FV(4%/12, 60, −£500)` → about £33,149.49 |
+| `PV(rate, periods, payment)` | `rate`, `periods` plain numbers | what the payments are worth today, same unit as `payment` | `PV(8%/12, 240, £500)` → about −£59,777.15 |
+| `NPV(rate, a, b, …)` or `NPV(rate, t.column)` | `rate` a plain number; the cash flows all the same unit | net present value, same unit as the cash flows | `NPV(10%, −£10,000, £3,000, £4,200, £6,800)` → about £1,188.44 |
+| `IRR(t.column)` | a column of cash flows, only | internal rate of return per period, a plain number | `IRR(project.cash_flow)` |
+| `RATE(periods, payment, present_value)` | `periods` a plain number; `payment`, `present_value` the same unit | interest rate per period, a plain number | `RATE(48, −£200, £8,000)` → about 0.77% |
+| `EDATE(date, months)` | a date; `months` a plain number | the same day `months` later (earlier if negative), a date | `EDATE(31 Jan 2027, 1)` → 28 Feb 2027 |
+| `EOMONTH(date, months)` | a date; `months` a plain number | the last day of the month `months` later, a date | `EOMONTH(16 Mar 2027, 0)` → 31 Mar 2027 |
+| `DAYS(end, start)` | two dates | days from `start` to `end`, a plain number (like `end − start`) | `DAYS(15 Mar 2027, 01 Feb 2027)` → 42 |
+
+Values in `[brackets]` can be left out. A blank counts as `""` where text is wanted, and `EDATE`, `EOMONTH` and `DAYS` give a blank for a blank date, as `YEAR` and `MONTH` do.
 
 ### ROUND
 
@@ -587,6 +619,38 @@ PMT(10%, 1, 100)           # −110
 
 Write the rate **per period**: an annual rate of 5% with monthly payments is `5%/12`.
 
+### Finance: FV, PV, NPV, IRR and RATE
+
+These work exactly like Excel's, with Excel's signs: money paid out is **negative** and money coming in is positive. Saving £500 a month is a payment of `−£500`, so `FV(4%/12, 60, −£500)` is a positive £33,149.49 in the pot. Payments are at the end of each period, and the rate is per period, as for `PMT`.
+
+`NPV` discounts **every** value, the first one by one period, as Excel's does. For an outlay today followed by yearly returns, add today's outlay on its own:
+
+```
+npv = NPV(8%, plan.cash_flow where year > 2027) + SUM(plan.cash_flow where year = 2027)
+```
+
+`IRR` and `NPV` can work on a column, like `SUM` (with `where` too); blank cells are skipped, as Excel skips empty cells in a range. `IRR` needs a column because its cash flows come in order, the first one today. It needs at least one negative and one positive value.
+
+`IRR` and `RATE` search for the rate the way Excel does: they start from a guess of 10% and improve it, at most 20 times (Newton's method). Almost always that settles quickly. When it doesn't, there is no value and the line gets an error, as Excel shows `#NUM!`:
+
+❌ `RATE(12, £100, £1,200)`
+> `RATE` couldn't find a rate in 20 tries. Check the payment and the amount borrowed have opposite signs, like `RATE(60, −£943.56, £50,000)`.
+
+❌ `IRR(project.cash_flow)` with no negative cash flow
+> `IRR` needs at least one negative and one positive cash flow.
+
+`MOD(x, 0)`, `LEFT(text, −1)` and `MID(text, 0, 2)` are errors in the same way.
+
+### Text and CONTAINS
+
+`LEFT`, `RIGHT`, `MID`, `LEN`, `UPPER`, `LOWER`, `TRIM` and `CONCAT` are Excel's. `TRIM`, like Excel's, also turns runs of spaces inside the text into one.
+
+`CONTAINS(text, part)` is **not** an Excel function: Excel writes it `ISNUMBER(SEARCH(part, text))`. Like `=` on text, it ignores upper and lower case.
+
+```
+is_oat = CONTAINS(product, "oat")      # true for "Oat latte" and "OAT FLAT WHITE"
+```
+
 ### Function mistakes
 
 ❌ `SUMM(rent, wages)`
@@ -600,6 +664,12 @@ Write the rate **per period**: an annual rate of 5% with monthly payments is `5%
 
 ❌ `MAX()`
 > `MAX` needs at least 1 value.
+
+❌ `LEFT()`
+> `LEFT` needs 1 or 2 values: the text and how many characters (1 if left out).
+
+❌ `LEN(price)`
+> `LEN` needs text, but `price` is money.
 
 ---
 
@@ -629,6 +699,7 @@ Calx works out the unit of every value **before** calculating, so unit mistakes 
 | `^` | plain number ^ plain number only | plain number | `(1 + growth) ^ 12` |
 | comparisons | same unit on both sides | true/false | `cash > £0` |
 | `and` `or` `not` | true/false only | true/false | `cash > 0 and profit > 0` |
+| `&` | any units | text | `"Cash: " & cash` |
 | leading minus | money or plain number | same unit | `-£500` |
 | mixing currencies | never | ❌ error | `£10 + $10` |
 

@@ -221,7 +221,7 @@ A value written `blank` is empty. You can test for it with `= blank` and `<> bla
 
 - In `+ − × ÷`, a blank number or money counts as **0** (like Excel), so a conference with nothing spent yet still gives `left = budget − spent = budget`.
 - Blank text counts as empty text.
-- `SUM`, `AVERAGE`, `MIN`, `MAX` skip blank cells. `COUNT` counts rows, blank or not.
+- `SUM`, `AVERAGE`, `MIN`, `MAX`, `MEDIAN`, `IRR` and `NPV` skip blank cells. `COUNT` counts rows, blank or not; `COUNTA` counts the cells that aren't blank.
 - A blank date can only be compared with `blank`. Anything else that uses it is left blank too (shown as —).
 
 ---
@@ -283,6 +283,10 @@ Summary values are **single values**, like inputs, but worked out from tables. T
 | `AVERAGE(t.col)` | average, same unit | `AVERAGE(conferences.budget)` |
 | `MIN(t.col)`, `MAX(t.col)` | smallest, largest; works on dates too | `MAX(expenses.date)` |
 | `COUNT(t)` | number of rows (plain number) | `COUNT(conferences)` |
+| `MEDIAN(t.col)` | middle value, same unit | `MEDIAN(expenses.amount)` |
+| `COUNTA(t.col)` | how many cells aren't blank (plain number) | `COUNTA(expenses.receipt)` |
+| `IRR(t.col)` | internal rate of return of the cash flows, first one today (plain number) | `IRR(project.cash_flow)` |
+| `NPV(rate, t.col)` | net present value, same unit | `NPV(8%, project.cash_flow)` |
 
 `SUM`, `MIN` and `MAX` keep their version 1 meaning when given single values: `MAX(0, profit)` still works.
 

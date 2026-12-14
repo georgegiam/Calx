@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { compile, type ModelResult } from '../src/index.ts'
+import { compile, dateText, type ModelResult } from '../src/index.ts'
 
 // Every model in examples/, named by its file and its `model "..."` line.
 const dir = new URL('../examples/', import.meta.url)
@@ -143,6 +143,32 @@ describe('café orders', () => {
     expect(summary.revenue).toBeCloseTo(34.2, 9)
     expect(summary.vegan_sales).toBeCloseTo(3.6, 9)
     expect(summary.latte_price).toBe(3.2)
+  })
+})
+
+describe('second café appraisal', () => {
+  const r = resultOf('cafe-finance')
+  const summary = Object.fromEntries(r.summary.map((s) => [s.name, s.value]))
+
+  it('appraises the cash flows like Excel', () => {
+    expect(summary.irr as number).toBeCloseTo(0.1271641598, 9) // =IRR({-60000,16000,19000,22000,25000})
+    expect(summary.npv as number).toBeCloseTo(6944.308023, 6) // =NPV(8%,16000,19000,22000,25000)-60000
+    expect(summary.rainy_day as number).toBeCloseTo(33149.489091, 6) // =FV(4%/12,60,-500)
+    expect(summary).toMatchObject({ typical_year: 20500, noted_years: 3 })
+  })
+
+  it('works out dates and text', () => {
+    expect(dateText(summary.lease_review as number)).toBe('01 Mar 2030')
+    expect(dateText(summary.first_rent as number)).toBe('31 Mar 2027')
+    expect(summary.headline).toBe('IRR of 12.7% against a hurdle of 8%')
+    const plan = r.tables.find((t) => t.name === 'plan')!
+    expect(plan.rows.map((row) => row[3])).toEqual([
+      '2027: Fit-out and equipment',
+      '2028: First full year',
+      '2029: -',
+      '2030: -',
+      '2031: lease renewal',
+    ])
   })
 })
 

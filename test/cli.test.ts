@@ -54,6 +54,48 @@ describe('calx run', () => {
   it('explains a file it cannot read', () => {
     expect(run('run', 'missing.calx')).toMatchObject({ code: 1, err: "Can't read missing.calx." })
   })
+
+  it('shows numbers the way the format section says', () => {
+    const source = [
+      'model "Formats"',
+      'timeline monthly from 2027-01 to 2027-03',
+      '',
+      'inputs:',
+      '  growth_rate = 4.25%',
+      '  big_number = 1234567',
+      '',
+      'table expenses(item, cost):',
+      '  row("Rent", £1,500)',
+      '  row("Refund", -£110.4)',
+      '',
+      'summary:',
+      '  customers = 1234.6',
+      '  profit = -£110',
+      '',
+      'each month:',
+      '  cash = £100 - month_number * £60',
+      '',
+      'format:',
+      '  expenses.cost:  2 decimals',
+      '  expenses where cost < 0:  negatives in brackets',
+      '  growth_rate:    percent, 1 decimal',
+      '  customers:      0 decimals, bold',
+      '  profit:         negatives in brackets',
+      '  big_number:     no thousands separator',
+      '  cash where cash < 0:  negatives in brackets, 2 decimals',
+    ].join('\n')
+    const { code, out, err } = run('run', model(source + '\n'))
+    expect(err).not.toContain('error:')
+    expect(code).toBe(0)
+    expect(out).toMatch(/growth_rate\s+4\.3%/)
+    expect(out).toMatch(/big_number\s+1234567\n/)
+    expect(out).toMatch(/Rent\s+£1,500\.00\n/)
+    expect(out).toMatch(/Refund\s+\(£110\.40\)/)
+    expect(out).toMatch(/customers\s+1,235\n/)
+    expect(out).toMatch(/profit\s+\(£110\)/)
+    expect(out).toMatch(/Jan 2027\s+£40\n/)
+    expect(out).toMatch(/Feb 2027\s+\(£20\.00\)/)
+  })
 })
 
 describe('calx check', () => {

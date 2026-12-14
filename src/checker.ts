@@ -9,7 +9,7 @@
 // on what a name means.
 
 import type { CallExpr, CellLiteral, Check, Definition, Expr, FormatRule, NameExpr, Program, Span, TableDef, TableRefExpr } from './ast.ts'
-import { arityMessage, FUNCTION_NAMES, lookupFunction } from './functions.ts'
+import { arityMessage, FUNCTION_NAMES, lookupFunction, slotOf } from './functions.ts'
 import { closestName } from './suggest.ts'
 import type { Currency, Diagnostic, Severity, Unit } from './types.ts'
 
@@ -42,7 +42,20 @@ export const columnId = (table: string, column: string): string => `${table}.${c
 export const refId = (ref: Ref): string => (ref.kind === 'global' ? ref.name : columnId(ref.table, ref.column))
 
 /** Functions that can work on a whole column or a whole table (v2 design §5). */
-export const AGGREGATES = new Set(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT'])
+export const AGGREGATES = new Set(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT', 'MEDIAN', 'COUNTA', 'IRR'])
+
+/**
+ * Functions whose last value may be a whole column, after single values:
+ * `NPV(8%, project.cash_flow)` is Excel's `NPV(8%, B2:B6)`.
+ */
+export const COLUMN_LAST = new Set(['NPV'])
+
+/** Functions that only work on a table, with what to write instead. */
+const TABLE_ONLY = new Map([
+  ['COUNT', '`COUNT` counts the rows of a table, like `COUNT(expenses)` or `COUNT(expenses where amount > £100)`.'],
+  ['COUNTA', "`COUNTA` counts the cells of a column that aren't blank, like `COUNTA(expenses.paid)`."],
+  ['IRR', '`IRR` works on a column of cash flows, like `IRR(project.cash_flow)`, with the first one today.'],
+])
 
 /** What an aggregate works on: a table, maybe one of its columns, maybe only some rows. */
 export type TableArgument = Pick<TableRefExpr, 'table' | 'column' | 'where' | 'span'>
@@ -67,14 +80,25 @@ export function tableArgument(expr: Expr, names: NameTable): TableArgument | und
 /** True when a call works on a table rather than on single values. */
 export function isTableCall(expr: Expr & { kind: 'call' }, names: NameTable, groupCalls?: GroupCalls): boolean {
   if (groupCalls?.has(expr)) return true
-  return AGGREGATES.has(expr.name) && expr.args.length === 1 && tableArgument(expr.args[0], names) !== undefined
+  const { name, args } = expr
+  if (AGGREGATES.has(name)) return args.length === 1 && tableArgument(args[0], names) !== undefined
+  if (COLUMN_LAST.has(name)) {
+    // Only the last value is the column; the rate before it is a single value.
+    const isTable = (arg: Expr): boolean => tableArgument(arg, names) !== undefined
+    return args.length === 2 && isTable(args[1]) && !isTable(args[0])
+  }
+  return false
 }
 
-/** The table a call works on, if it works on one (see `isTableCall`). */
+/**
+ * The table a call works on, if it works on one (see `isTableCall`). For
+ * `NPV(8%, project.cash_flow)` it is the last value; the values before it
+ * are worked out one by one.
+ */
 export function callTableArgument(expr: Expr & { kind: 'call' }, names: NameTable, groupCalls?: GroupCalls): TableArgument | undefined {
   const grouped = groupCalls?.get(expr)
   if (grouped) return grouped
-  return isTableCall(expr, names) ? tableArgument(expr.args[0], names) : undefined
+  return isTableCall(expr, names) ? tableArgument(expr.args[expr.args.length - 1], names) : undefined
 }
 
 /** The table a group table groups, if `table` is a group table whose header checked out. */
@@ -425,7 +449,8 @@ export function checkNames(program: Program): NamesResult {
       report(ref.column.span, `\`COUNT\` counts rows, so give it just the table: \`COUNT(${table})\`.`)
     } else if (fn !== 'COUNT' && !ref.column) {
       const example = [...own.keys()][0] ?? 'amount'
-      report(ref.table.span, `\`${fn}\` needs a column, like \`${fn}(${table}.${example})\`.`)
+      const rate = COLUMN_LAST.has(fn) ? '8%, ' : ''
+      report(ref.table.span, `\`${fn}\` needs a column, like \`${fn}(${rate}${table}.${example})\`.`)
     } else if (ref.column) {
       if (own.has(ref.column.name)) {
         refs.set(ref.column, { kind: 'column', table, column: ref.column.name })
@@ -565,9 +590,22 @@ export function checkNames(program: Program): NamesResult {
           visitTableRef(ref, expr.name, context)
           return
         }
+        if (COLUMN_LAST.has(expr.name) && tableArgs.length > 0) {
+          if (!isTableCall(expr, names)) {
+            report(
+              expr.span,
+              `When \`${expr.name}\` works on a table, give it the rate first and the column last, like \`${expr.name}(8%, project.cash_flow)\`.`,
+            )
+            return
+          }
+          for (const arg of expr.args.slice(0, -1)) visit(arg, context)
+          visitTableRef(tableArgument(expr.args[expr.args.length - 1], names)!, expr.name, context)
+          return
+        }
         if (expr.name === 'TODAY') usesToday = true
-        if (expr.name === 'COUNT') {
-          report(expr.span, '`COUNT` counts the rows of a table, like `COUNT(expenses)` or `COUNT(expenses where amount > £100)`.')
+        const tableOnly = TABLE_ONLY.get(expr.name)
+        if (tableOnly !== undefined) {
+          report(expr.span, tableOnly)
           for (const arg of expr.args) visit(arg, context)
           return
         }
@@ -586,6 +624,7 @@ export function checkNames(program: Program): NamesResult {
         visit(expr.operand, context)
         return
       case 'arithmetic':
+      case 'concat':
       case 'compare':
       case 'logical':
         visit(expr.left, context)
@@ -822,6 +861,7 @@ function collectDependencies(expr: Expr, deps: Dependencies, members: Set<string
       walk(expr.operand)
       return
     case 'arithmetic':
+    case 'concat':
     case 'compare':
     case 'logical':
       walk(expr.left)
@@ -1412,6 +1452,12 @@ function unitPass(
         return inferCompare(expr)
       case 'arithmetic':
         return inferArithmetic(expr)
+      case 'concat':
+        // `&` joins values of any unit, as Excel does, so its sides are only
+        // checked for their own mistakes.
+        infer(expr.left)
+        infer(expr.right)
+        return TEXT
     }
   }
 
@@ -1593,37 +1639,60 @@ function unitPass(
     }
   }
 
-  const inferTableCall = (name: string, ref: TableArgument): Inferred => {
+  const inferTableCall = (expr: CallExpr, ref: TableArgument): Inferred => {
+    const { name } = expr
+    // The rate in `NPV(8%, project.cash_flow)`: a single value before the column.
+    let leadingOk = true
+    if (COLUMN_LAST.has(name) && !groupCalls.has(expr)) {
+      const rate = expr.args[0]
+      const u = infer(rate)
+      if (u.kind !== 'number' && u.kind !== 'zero' && u.kind !== 'blank' && u.kind !== 'unknown') {
+        leadingOk = false
+        report(rate.span, `The 1st value of \`${name}\` must be a plain number, but ${subject(rate)} is ${unitComplement(u)}.`)
+      }
+    }
     if (ref.where) checkWhere(ref.where)
     if (name === 'COUNT') return NUMBER
     if (!ref.column) return UNKNOWN
     const u = unitOfRef(ref.column)
+    // COUNTA counts filled-in cells of any kind.
+    if (name === 'COUNTA') return u.kind === 'unknown' ? UNKNOWN : NUMBER
     const datesOk = name === 'MIN' || name === 'MAX'
     if (u.kind === 'bool' || u.kind === 'text' || (u.kind === 'date' && !datesOk)) {
       report(ref.span, `\`${name}\` works with money or plain numbers, but \`${ref.table.name}.${ref.column.name}\` is ${unitComplement(u)}.`)
       return UNKNOWN
     }
-    return u
+    if (!leadingOk || u.kind === 'unknown') return UNKNOWN
+    // IRR gives a rate, whatever the cash flows are in.
+    return name === 'IRR' ? NUMBER : u
   }
 
   const inferCall = (expr: Extract<Expr, { kind: 'call' }>): Inferred => {
     const { name, args } = expr
     const table = callTableArgument(expr, names, groupCalls)
-    if (table) return inferTableCall(name, table)
+    if (table) return inferTableCall(expr, table)
     const argUnits = args.map(infer)
     const fn = lookupFunction(name)
-    // Unknown functions, wrong counts and COUNT without a table are reported by `checkNames`.
-    if (!fn || name === 'COUNT' || arityMessage(name, args.length)) return UNKNOWN
+    // Unknown functions, wrong counts and COUNT, COUNTA or IRR without a table are reported by `checkNames`.
+    if (!fn || TABLE_ONLY.has(name) || arityMessage(name, args.length)) return UNKNOWN
     const rule = fn.unitRule
     let shared: { unit: Unit; arg: Expr } | undefined
     let sawZero = false
     let sawUnknown = false
     let ok = true
     args.forEach((arg, i) => {
-      const slot = i < rule.params.length ? rule.params[i] : rule.rest!
+      const slot = slotOf(rule, i)
       const u = argUnits[i]
       if (u.kind === 'unknown') {
-        sawUnknown ||= slot === 'same'
+        sawUnknown ||= slot === 'same' || slot === 'plainOrSame'
+        return
+      }
+      // `CONCAT` joins values of any unit as text.
+      if (slot === 'any') return
+      if (slot === 'text') {
+        if (u.kind === 'text' || u.kind === 'blank') return
+        ok = false
+        report(arg.span, `\`${name}\` needs text, but ${subject(arg)} is ${unitComplement(u)}.`)
         return
       }
       if (slot === 'bool') {
@@ -1649,6 +1718,8 @@ function unitPass(
         report(arg.span, `The ${ordinal(i + 1)} value of \`${name}\` must be a plain number, but ${subject(arg)} is ${unitComplement(u)}.`)
         return
       }
+      // A plain divisor leaves the unit alone (`MOD(£10, 3)`); otherwise it must share it (`MOD(£10, £3)`).
+      if (slot === 'plainOrSame' && (u.kind === 'number' || u.kind === 'zero' || u.kind === 'blank')) return
       if (u.kind === 'zero' || u.kind === 'blank') {
         sawZero = true
         return
@@ -1681,6 +1752,7 @@ function unitPass(
     if (rule.result === 'bool') return BOOL
     if (rule.result === 'number') return NUMBER
     if (rule.result === 'date') return DATE
+    if (rule.result === 'text') return TEXT
     if (shared) return shared.unit
     if (sawUnknown) return UNKNOWN
     return sawZero ? ZERO : NUMBER
@@ -1715,6 +1787,7 @@ function unitPass(
     }
   }
   for (const statement of program.checks) checkStatement(statement)
+  for (const rule of program.formats) checkNumberFormat(rule)
   for (const rule of program.formats) {
     if (!rule.where) continue
     const u = infer(rule.where)
@@ -1723,6 +1796,27 @@ function unitPass(
     }
   }
   return units
+
+  /**
+   * Number formats (`2 decimals`, `percent`) are for money and numbers. A line
+   * naming one value or one column must name one; a whole-table line just
+   * skips text, true/false and date columns when shown (docs/formatting.md).
+   */
+  function checkNumberFormat(rule: FormatRule): void {
+    if (!rule.number) return
+    const info = names.get(rule.target.name)
+    if (!info || (info.kind === 'table' && !rule.column)) return
+    const id = rule.column ? columnId(rule.target.name, rule.column.name) : rule.target.name
+    const u = units.get(id)
+    if (!u) return
+    const written = rule.column ? `${rule.target.name}.${rule.column.name}` : rule.target.name
+    if (u.kind === 'text' || u.kind === 'bool' || u.kind === 'date') {
+      report(rule.styleSpan, `Number formats like \`2 decimals\` are for money and numbers, but \`${written}\` is ${unitComplement(u)}.`)
+    } else if (u.kind === 'money' && rule.number.percent) {
+      const { line, column, endColumn } = rule.styleSpan
+      diagnostics?.push({ line, column, endColumn, severity: 'warning', message: `\`percent\` is for plain numbers like rates, but \`${written}\` is money, so it will show without its currency sign.` })
+    }
+  }
 
   /** The `by` column of the group table whose group column is `id`. */
   function groupByOf(id: string): NameExpr {

@@ -9,17 +9,18 @@
 // month, as in version 1.
 //
 // Numbers are plain JS numbers and are never rounded here, only when shown.
-// Division by zero leaves the cell failed (`null`); every cell that uses a
-// failed cell fails too, and the error is reported once per line. A blank
+// Division by zero, and values a function can't work with (`MOD(x, 0)`, an
+// `IRR` that finds no rate), leave the cell failed (`null`); every cell that
+// uses a failed cell fails too, and the error is reported once per line. A blank
 // table cell is `undefined`: it counts as 0 in arithmetic, like Excel, and is
 // skipped by SUM, AVERAGE, MIN and MAX. A blank date stays blank: anything
 // worked out from it is blank too (v2 design "Empty cells").
 //
 // Dates are numbers: days since 1 January 1970.
 
-import type { CellLiteral, Expr, Program, Span, TableDef, YearMonth } from './ast.ts'
+import type { CallExpr, CellLiteral, Expr, Program, Span, TableDef, YearMonth } from './ast.ts'
 import { type Analysis, callTableArgument, columnId, groupSource, type TableArgument } from './checker.ts'
-import { lookupFunction, type Value } from './functions.ts'
+import { CalcError, excelIrr, excelNpv, lookupFunction, median, slotOf, textOf, type Value } from './functions.ts'
 import { dateParts, dateText, dayNumber } from './lexer.ts'
 import type {
   CellValue,
@@ -89,7 +90,7 @@ function isoDate(days: number): string {
 
 export interface Evaluation {
   result: ModelResult
-  /** Runtime errors (division by zero), unsorted. */
+  /** Runtime errors (division by zero, `IRR` finding no rate, …), unsorted. */
   diagnostics: Diagnostic[]
 }
 
@@ -170,6 +171,28 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
   /** Reports division by zero on this line unless the line already has one. */
   const divisionByZero = (span: Span, context: Context): void => {
     reportOnce(span, `Division by zero${placeOf(context)}.`)
+  }
+
+  /**
+   * Runs a function, reporting a value it can't work with (where Excel shows
+   * #NUM! or #DIV/0!, like `MOD(x, 0)` or an `IRR` that finds no rate) the
+   * way a division by zero is reported: the cell fails, once per line.
+   */
+  const attempt = (span: Span, context: Context, work: () => Value): CellValue => {
+    try {
+      return work()
+    } catch (error) {
+      if (!(error instanceof CalcError)) throw error
+      reportOnce(span, `${error.what}${placeOf(context)}.${error.hint === undefined ? '' : ` ${error.hint}`}`)
+      return null
+    }
+  }
+
+  /** A value as `&` and `CONCAT` show it: blank as "", dates as `16 Mar 2027`. */
+  const shownText = (value: Value | undefined, expr: Expr): string => {
+    if (value === undefined) return ''
+    if (typeof value === 'number' && dateExprs.has(expr)) return dateText(value)
+    return textOf(value)
   }
 
   // Tables: typed cells straight from the source; calculated cells on demand.
@@ -315,8 +338,9 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
     return null
   }
 
-  /** `SUM(expenses.amount where …)`, `COUNT(expenses)` and the like. */
-  const tableCall = (name: string, ref: TableArgument, span: Span, context: Context): CellValue => {
+  /** `SUM(expenses.amount where …)`, `COUNT(expenses)`, `NPV(8%, project.cash_flow)` and the like. */
+  const tableCall = (expr: CallExpr, ref: TableArgument, context: Context): CellValue => {
+    const { name, span } = expr
     const table = ref.table.name
     const picked = pickRows(table, ref.where, context)
     if (picked === null) return null
@@ -324,8 +348,25 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
 
     const values = picked.map((index) => cell(table, ref.column!.name, index))
     if (values.some((v) => v === null)) return null
+    // Blank cells are skipped, as Excel skips empty cells in a range.
     const numbers = values.filter((v) => v !== undefined) as number[]
     switch (name) {
+      case 'COUNTA':
+        return numbers.length
+      case 'MEDIAN':
+        if (numbers.length === 0) {
+          reportOnce(span, `\`MEDIAN\` has no values to find the middle of${ref.where ? ': no rows match the `where`' : ''}.`)
+          return null
+        }
+        return median(numbers)
+      case 'IRR':
+        return attempt(span, context, () => excelIrr(numbers))
+      case 'NPV': {
+        // The rate, before the column: `NPV(8%, project.cash_flow)`.
+        const rate = calc(expr.args[0], context)
+        if (rate === null) return null
+        return attempt(span, context, () => excelNpv(num(rate), numbers))
+      }
       case 'SUM':
         return numbers.reduce((total, x) => total + x, 0)
       case 'MIN':
@@ -384,7 +425,7 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
       }
       case 'call': {
         const table = callTableArgument(expr, names, groupCalls)
-        if (table) return tableCall(expr.name, table, expr.span, context)
+        if (table) return tableCall(expr, table, context)
         if (expr.name === 'IF') {
           // Only the branch picked is worked out, as in Excel, so
           // `IF(x = 0, 0, 10 / x)` is safe. A blank condition counts as false.
@@ -398,9 +439,14 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
         if (args.some((a) => a === null)) return null
         const fn = lookupFunction(expr.name)!
         if (fn.blankGivesBlank && args.some((a) => a === undefined)) return undefined
-        const logical = expr.name === 'AND' || expr.name === 'OR' || expr.name === 'NOT'
-        const filled = args.map((a) => (a === undefined ? (logical ? false : 0) : a))
-        return fn.evaluate(filled as Value[])
+        // A blank is false where true/false is wanted, "" where text is, and 0 elsewhere.
+        const filled = (args as (Value | undefined)[]).map((a, i): Value => {
+          const slot = slotOf(fn.unitRule, i)
+          if (slot === 'any') return shownText(a, expr.args[i])
+          if (a !== undefined) return a
+          return slot === 'bool' ? false : slot === 'text' ? '' : 0
+        })
+        return attempt(expr.span, context, () => fn.evaluate(filled))
       }
       case 'unary': {
         const operand = calc(expr.operand, context)
@@ -432,6 +478,12 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
           case 'power':
             return l ** r
         }
+      }
+      case 'concat': {
+        const left = calc(expr.left, context)
+        const right = calc(expr.right, context)
+        if (left === null || right === null) return null
+        return shownText(left, expr.left) + shownText(right, expr.right)
       }
       case 'compare': {
         const left = calc(expr.left, context)
@@ -558,6 +610,7 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
       target: rule.target.name,
       ...(rule.column && { column: rule.column.name }),
       style: rule.style,
+      ...(rule.number && { number: rule.number }),
       ...(picked && { picked }),
     }
   })
