@@ -23,7 +23,7 @@
     }
   },
   "bin": {
-    "calx": "./dist/bin.js"
+    "calx": "dist/bin.js"
   },
   "files": [
     "dist",
