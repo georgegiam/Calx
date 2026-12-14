@@ -62,6 +62,8 @@ export interface TableColumnResult {
 export interface TableResult {
   name: string
   line: number
+  /** Set for a group table: the table whose rows it groups, and the column it groups by. */
+  group?: { from: string; by: string }
   /** Typed columns in header order, then calculated columns in source order. */
   columns: TableColumnResult[]
   /** One array per row, one value per column, in the order of `columns`. */

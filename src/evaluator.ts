@@ -18,7 +18,7 @@
 // Dates are numbers: days since 1 January 1970.
 
 import type { CellLiteral, Expr, Program, Span, TableDef, YearMonth } from './ast.ts'
-import { type Analysis, columnId, isTableCall, tableArgument } from './checker.ts'
+import { type Analysis, callTableArgument, columnId, groupSource, type TableArgument } from './checker.ts'
 import { lookupFunction, type Value } from './functions.ts'
 import { dateParts, dateText, dayNumber } from './lexer.ts'
 import type {
@@ -141,7 +141,7 @@ const fails = (v: CellValue): boolean => v === false || v === undefined
  * names resolve, the orders have every value, units are known.
  */
 export function evaluate(program: Program, analysis: Analysis, options: EvaluateOptions = {}): Evaluation {
-  const { names, columns, refs, order, units, dateExprs } = analysis
+  const { names, columns, refs, order, units, dateExprs, groupCalls } = analysis
   const months = program.timeline ? monthsBetween(program.timeline.start, program.timeline.end) : []
   const today = localDay(options.today ?? new Date())
   /** The first day of each month, for `this_month`. */
@@ -177,17 +177,69 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
   for (const [name, info] of names) if (info.kind === 'table') tables.set(name, info.table)
   const typed = new Map<string, CellValue[]>()
   for (const table of tables.values()) {
+    if (table.group) continue // its rows come from the table it groups
     table.columns.forEach((column, i) => {
       typed.set(columnId(table.name, column.name), table.rows.map((row) => literalValue(row.cells[i].value)))
     })
   }
   const calculated = new Map<string, Map<number, CellValue>>()
 
+  /**
+   * The rows of a group table: one per distinct value of the column it groups
+   * by, in the order they are first seen (v2 design §5 "Group tables"). Text
+   * matches ignoring case and keeps its first spelling. Rows with a blank
+   * value make one last group, after a group for rows whose value failed.
+   */
+  const grouped = new Map<string, { key: CellValue; rows: number[] }[]>()
+  const groups = (table: string): { key: CellValue; rows: number[] }[] => {
+    let found = grouped.get(table)
+    if (found) return found
+    const source = groupSource(table, names, columns)!
+    const by = tables.get(table)!.group!.by.name
+    const byKey = new Map<string, { key: CellValue; rows: number[] }>()
+    let failed: { key: CellValue; rows: number[] } | undefined
+    let blank: { key: CellValue; rows: number[] } | undefined
+    const count = rowCount(source)
+    found = []
+    for (let index = 0; index < count; index++) {
+      const value = cell(source, by, index)
+      if (value === null) {
+        failed ??= { key: null, rows: [] }
+        failed.rows.push(index)
+        continue
+      }
+      if (value === undefined) {
+        blank ??= { key: undefined, rows: [] }
+        blank.rows.push(index)
+        continue
+      }
+      const key = typeof value === 'string' ? `text:${value.toLowerCase()}` : `${typeof value}:${value}`
+      let group = byKey.get(key)
+      if (!group) {
+        group = { key: value, rows: [] }
+        byKey.set(key, group)
+        found.push(group)
+      }
+      group.rows.push(index)
+    }
+    if (failed) found.push(failed)
+    if (blank) found.push(blank)
+    grouped.set(table, found)
+    return found
+  }
+
+  /** How many rows a table has: as typed, or one per group. */
+  const rowCount = (table: string): number => {
+    const def = tables.get(table)!
+    return def.group ? groups(table).length : def.rows.length
+  }
+
   const cell = (table: string, column: string, index: number): CellValue => {
     const id = columnId(table, column)
     const values = typed.get(id)
     if (values) return values[index]
     const info = columns.get(table)!.get(column)!
+    if (info.kind === 'group') return groups(table)[index].key
     if (info.kind !== 'calc') throw new Error(`No values for ${id}.`)
     let memo = calculated.get(id)
     if (!memo) {
@@ -218,11 +270,17 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
     }
   }
 
-  /** The rows of `table` its `where` keeps (all of them without one), or `null` if a condition failed. */
+  /**
+   * The rows of `table` its `where` keeps (all of them without one), or
+   * `null` if a condition failed. Worked out for a row of a group table, the
+   * table it groups means only that group's rows.
+   */
   const pickRows = (table: string, where: Expr | undefined, context: Context): number[] | null => {
-    const rows = tables.get(table)!.rows.length
+    const row = context.row
+    const inGroup = row !== undefined && groupSource(row.table, names, columns) === table
+    const rows = inGroup ? groups(row.table)[row.index].rows : Array.from({ length: rowCount(table) }, (_, i) => i)
     const picked: number[] = []
-    for (let index = 0; index < rows; index++) {
+    for (const index of rows) {
       if (!where) {
         picked.push(index)
         continue
@@ -258,8 +316,7 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
   }
 
   /** `SUM(expenses.amount where …)`, `COUNT(expenses)` and the like. */
-  const tableCall = (name: string, arg: Expr, span: Span, context: Context): CellValue => {
-    const ref = tableArgument(arg, names)!
+  const tableCall = (name: string, ref: TableArgument, span: Span, context: Context): CellValue => {
     const table = ref.table.name
     const picked = pickRows(table, ref.where, context)
     if (picked === null) return null
@@ -326,7 +383,8 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
         return zeroFor(units.get(id))
       }
       case 'call': {
-        if (isTableCall(expr, names)) return tableCall(expr.name, expr.args[0], expr.span, context)
+        const table = callTableArgument(expr, names, groupCalls)
+        if (table) return tableCall(expr.name, table, expr.span, context)
         if (expr.name === 'IF') {
           // Only the branch picked is worked out, as in Excel, so
           // `IF(x = 0, 0, 10 / x)` is safe. A blank condition counts as false.
@@ -428,7 +486,7 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
       continue
     }
     const table = id.slice(0, dot)
-    const rows = tables.get(table)!.rows.length
+    const rows = rowCount(table)
     for (let index = 0; index < rows; index++) cell(table, id.slice(dot + 1), index)
   }
 
@@ -462,7 +520,7 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
     if (check.table) {
       const table = tables.get(check.table.name)!
       const first = table.columns[0]?.name
-      for (let index = 0; index < table.rows.length; index++) {
+      for (let index = 0; index < rowCount(table.name); index++) {
         if (!fails(calc(check.condition, { row: { table: table.name, index } }))) continue
         const value = first === undefined ? undefined : cell(table.name, first, index)
         const isDate = first !== undefined && units.get(columnId(table.name, first))?.kind === 'date'
@@ -487,7 +545,7 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
     if (rule.where) {
       const where = rule.where
       if (info.kind === 'table') {
-        const rows = tables.get(rule.target.name)!.rows.length
+        const rows = rowCount(rule.target.name)
         picked = Array.from({ length: rows }, (_, index) => !fails(calc(where, { row: { table: rule.target.name, index } })))
       } else if (info.kind === 'monthly') {
         picked = months.map((_, month) => !fails(calc(where, { month })))
@@ -522,7 +580,8 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
     const shown = [
       ...table.columns.map((c) => ({
         name: c.name,
-        calculated: false,
+        // A group column isn't typed: its values come from the grouped table.
+        calculated: table.group !== undefined,
         ...(c.link && { link: columnId(c.link.table.name, c.link.column.name) }),
       })),
       ...table.calculated.map((d) => ({ name: d.name, calculated: true })),
@@ -530,8 +589,9 @@ export function evaluate(program: Program, analysis: Analysis, options: Evaluate
     return {
       name: table.name,
       line: table.nameSpan.line,
+      ...(table.group && { group: { from: table.group.table.name, by: table.group.by.name } }),
       columns: shown.map((c) => ({ ...c, unit: units.get(columnId(table.name, c.name))! })),
-      rows: table.rows.map((_, index) => shown.map((c) => cell(table.name, c.name, index))),
+      rows: Array.from({ length: rowCount(table.name) }, (_, index) => shown.map((c) => cell(table.name, c.name, index))),
     }
   })
 

@@ -122,8 +122,8 @@ const TWO_CHAR: Record<string, SimpleKind> = { '>=': 'ge', '<=': 'le', '<>': 'ne
 const LABEL_TERMINATORS = new Set([...Object.keys(SINGLE_CHAR), '"', '#'])
 
 const SECTION_HEADER = /[ \t]*(inputs|each[ \t]+month|checks|summary|format)[ \t]*:/y
-/** `table expenses` before its `(columns):` (or a mistaken `:`). */
-const TABLE_HEADER = /[ \t]*table[ \t]+([A-Za-z][A-Za-z0-9_]*)(?=[ \t]*[(:])/y
+/** `table expenses` before its `(columns):` (or a mistaken `:`), or before `= group …:`. */
+const TABLE_HEADER = /[ \t]*table[ \t]+([A-Za-z][A-Za-z0-9_]*)(?=[ \t]*[(:=])/y
 const WORD = /[A-Za-z][A-Za-z0-9_]*/y
 const MONTH = /\d{4}-\d{2}(?!\d)/y
 const BAD_NAME = /\d+[A-Za-z_][A-Za-z0-9_]*/y

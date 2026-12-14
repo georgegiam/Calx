@@ -1,6 +1,6 @@
 # The Calx language — version 2: lists, text and dates
 
-> Status: built, except the typo warning (§6), which is not built yet. The design choices are in [Decisions](#11-decisions). Dates (§7) are built: dates in rows and formulas, date arithmetic, `this_month`, `SAMEMONTH`, `YEAR`/`MONTH`/`DAY` and `TODAY()`. `MIN` and `MAX` also work on dates; `SUM` and `AVERAGE` don't. [Lookups](#lookups-one-value-from-another-table) and [linked columns](#linked-columns), first planned for version 2.1, are built too.
+> Status: built, except the typo warning (§6), which is not built yet. The design choices are in [Decisions](#11-decisions). Dates (§7) are built: dates in rows and formulas, date arithmetic, `this_month`, `SAMEMONTH`, `YEAR`/`MONTH`/`DAY` and `TODAY()`. `MIN` and `MAX` also work on dates; `SUM` and `AVERAGE` don't. [Lookups](#lookups-one-value-from-another-table) and [linked columns](#linked-columns), first planned for version 2.1, are built too, and so are [group tables](#group-tables-totals-for-each-category).
 >
 > Formatting (bold, colours, conditional highlighting) came later, in its own `format:` section: see [Formatting](formatting.md).
 
@@ -90,6 +90,7 @@ timeline monthly from 2027-01 to 2027-12     ← now OPTIONAL
 
 inputs:              ← optional, at most once
 table <name>(<columns>):   ← optional, as many as you like
+table <name> = group <table> by <column>:   ← a group table, counted with the tables
 summary:             ← optional, at most once
 each month:          ← optional, at most once — needs a timeline
 checks:              ← optional, at most once
@@ -106,6 +107,7 @@ Sections still come **in this order**. All tables come after `inputs:` and befor
 |---|---|---|
 | `inputs:` | single values you type in (prices, rates, budgets) | no |
 | `table name(columns):` | a list: one `row(…)` per thing | no |
+| `table name = group t by column:` | one row for each value of `t.column`, with totals | no |
 | `summary:` | single values worked out from tables | no |
 | `each month:` | a value for every month | yes |
 | `checks:` | rules that should be true | — |
@@ -127,6 +129,7 @@ Tables are written like code, so people can fix or write them by hand as easily 
 - Spaces don't matter, so lining values up is optional.
 - A row can also name its values: `row(name = "Retail Expo", budget = £6,000)`. Columns it leaves out are blank. Name every value in a row or none.
 - Rows keep the order they are written in.
+- A table can also be worked out from another one, with one row per category: see [Group tables](#group-tables-totals-for-each-category).
 
 ❌ A row with the wrong number of values:
 > This row has 3 values but the table has 4 columns (`name`, `date`, `source`, `budget`). Use `blank` for a value you don't have yet.
@@ -339,6 +342,73 @@ As in any `where`, `name` is a column of `products` (the table being looked in) 
 ❌ A lookup without a column:
 > Say which column to fetch, like `products.price where …`, or count the rows with `COUNT(products where …)`.
 
+### Group tables: totals for each category
+
+"Total per category" is one of the most common spreadsheet jobs: Excel's pivot tables, or one `SUMIF` per category. Writing one summary line per category works, but needs a new line every time a new category appears. A **group table** has one row for each value of a column, worked out from the rows:
+
+```
+table expenses(item, category, cost, paid):
+  row("Desk",   "Tools",    £300,   yes)
+  row("Rent",   "Premises", £900,   no)
+  row("Laptop", "tools",    £1,200, no)
+  row("Coffee", blank,      £20,    yes)
+
+table by_category = group expenses by category:
+  total   = SUM(cost)
+  items   = COUNT()
+  paid_up = SUM(cost where paid)
+  average = total / items
+```
+
+| category | total | items | paid_up | average |
+|---|---|---|---|---|
+| Tools | £1,500 | 2 | £300 | £750 |
+| Premises | £900 | 1 | £0 | £900 |
+| — | £20 | 1 | £20 | £20 |
+
+- `table`, the name, `=`, then **`group`**, the table whose rows are grouped, **`by`** and one of its columns, typed or calculated. `group` and `by` mean something only here, so they can still be used as names.
+- The first column is the **group column**. It has the name and unit of the column it groups by, and holds one value per row: text, numbers, dates or true/false.
+- There is **one row per value**, in the order each value is first seen. Text matches ignoring upper and lower case, as with `=`, and the row shows the spelling seen first, so `"Tools"` and `"tools"` make one row.
+- Rows whose value is **blank** make one more row, the last one, with a blank group value (shown as —). So the totals of a group table always add up to the totals of the whole table. Rows whose value couldn't be worked out (a division by zero, say) are kept together in a row of their own, just before it.
+- A group table has no `row(…)` lines. Its other lines are calculated columns, worked out once for every group.
+
+**Inside a group table, the grouped table means this group's rows.** So `SUM(cost)` adds up the cost of the rows in this group, and so does `SUM(expenses.cost)`. The short forms:
+
+| You write | It means |
+|---|---|
+| `SUM(cost)`, `AVERAGE(cost)`, `MIN(date)`, `MAX(date)` | over this group's rows |
+| `SUM(cost where paid)` | over this group's rows where `paid` is true |
+| `COUNT()` | how many rows this group has, like `COUNT(expenses)` |
+| `COUNT(expenses where not paid)` | how many of them are not paid |
+
+Outside those functions, bare names are this row's own columns, like `total / items` above. Row checks and `where` in `format:` lines on a group table read names the same way. To compare a group with the whole table, use a summary value: `share = total / grand_total`, with `grand_total = SUM(expenses.cost)` under `summary:`.
+
+A group table is a table like any other: it is shown in the results with its units, and works with lookups, totals, row checks and `format:`:
+
+```
+summary:
+  staff_costs = by_category.total where category = "Staff"
+  categories  = COUNT(by_category)
+
+checks:
+  by_category: total <= £2,000   "Each category stays within £2,000"
+
+format:
+  by_category where total > £1,000: red
+```
+
+❌ A column of the grouped table on its own:
+> `cost` is a column of `expenses`, and `by_category` has one row for each `category`. Add up its values with `SUM`, `AVERAGE`, `MIN` or `MAX`, like `SUM(cost)`.
+
+❌ A calculated column named like a column of the grouped table:
+> `paid` is already a column of `expenses`, which `by_category` groups, so it isn't clear which one `paid` would mean. Use another name, like `total_paid`.
+
+❌ A `row(…)` line in a group table:
+> The rows of `by_category` come from `expenses`, one for each `category`, so it can't have `row(…)` lines. Add rows to `expenses` instead.
+
+❌ Grouping by two columns:
+> A table can be grouped by only one column for now.
+
 ---
 
 ## 6. Text
@@ -460,6 +530,12 @@ The design choices behind version 2, made on 2026-12-12.
    - **No match** gives a blank and a warning, so one missing row doesn't hide every other result.
    - **Several matches** are an error: Excel quietly takes the first, and a wrong number nobody notices is worse than a message.
    - A linked column is written `product from products.name` in the table's first line, and must link to a column typed in the rows (see [Linked columns](#linked-columns)).
+9. **Group tables** (decided on 2026-12-14, [issue #7](https://github.com/georgegiam/Calx/issues/7)):
+   - Written `table by_category = group expenses by category:`, followed by calculated columns. The result is a normal table, so it works in `summary:`, `checks:` and `format:` with nothing new to learn (see [Group tables](#group-tables-totals-for-each-category)).
+   - **Rows come in the order each value is first seen**, like rows everywhere else in Calx. Sorting may come later.
+   - **Blank values get their own row**, placed last, so a group table's totals always add up to the whole table's.
+   - **Inside a group table, the grouped table means this group's rows**, so `SUM(cost)` and `SUM(expenses.cost)` mean the same thing and `COUNT(expenses where …)` counts within the group. A share of the whole goes through a summary value. Short forms `SUM(cost)` and `COUNT()` save typing the table's name.
+   - **One column at a time.** Grouping by several columns, and by the month of a date column (spending per month without a timeline), are left for later.
 
 ---
 

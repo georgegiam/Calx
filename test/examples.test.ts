@@ -145,3 +145,30 @@ describe('café orders', () => {
     expect(summary.latte_price).toBe(3.2)
   })
 })
+
+describe('expenses by category', () => {
+  const r = resultOf('expenses-by-category')
+  const groups = r.tables.find((t) => t.name === 'by_category')!
+  const column = (name: string) => {
+    const i = groups.columns.findIndex((c) => c.name === name)
+    return groups.rows.map((row) => row[i])
+  }
+
+  it('has one row per category, with the blank category last', () => {
+    expect(groups.group).toEqual({ from: 'expenses', by: 'category' })
+    expect(column('category')).toEqual(['Premises', 'Staff', 'Tools', undefined])
+  })
+
+  it('totals each category', () => {
+    expect(column('total')).toEqual([3000, 8000, 1500, 85])
+    expect(column('items')).toEqual([2, 2, 2, 1])
+    expect(column('unpaid')).toEqual([0, 4000, 1200, 0])
+    expect((column('share') as number[]).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9)
+  })
+
+  it('uses the group table in the summary and format', () => {
+    const summary = Object.fromEntries(r.summary.map((s) => [s.name, s.value]))
+    expect(summary).toEqual({ total_spent: 12585, staff_costs: 8000, categories: 4 })
+    expect(r.formats[1].picked).toEqual([false, true, false, false])
+  })
+})
