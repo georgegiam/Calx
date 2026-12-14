@@ -147,6 +147,19 @@ npm run calx -- run examples/cafe-loan.calx   # run the command from source
 npm run build          # compile to dist/
 ```
 
+Every pull request and push to `main` runs the typecheck and tests on Node 20, 22 and 24 ([CI](.github/workflows/ci.yml)).
+
+### Releasing
+
+Pushing a version tag stages a new version on npm ([release workflow](.github/workflows/release.yml)):
+
+```sh
+npm version minor      # or patch / major: bumps package.json and creates the tag
+git push --follow-tags
+```
+
+The workflow checks that the tag matches `package.json`, runs the tests, stages the package on npm with provenance and creates a GitHub release. The new version goes live only when a maintainer approves it on npmjs.com (or runs `npm stage list`, then `npm stage approve <stage-id>`), so a release always needs a person with two-factor authentication. A pre-release tag such as `v0.3.0-beta.1` publishes under the `next` dist-tag, so `npm install calx-lang` keeps getting the latest stable version.
+
 ## License
 
 [Apache License 2.0](LICENSE). You can use, change and share Calx freely, including in commercial products. See [NOTICE](NOTICE) for the copyright and the project name.
