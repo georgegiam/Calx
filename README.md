@@ -151,14 +151,14 @@ Every pull request and push to `main` runs the typecheck and tests on Node 20, 2
 
 ### Releasing
 
-Pushing a version tag publishes to npm ([release workflow](.github/workflows/release.yml)):
+Pushing a version tag stages a new version on npm ([release workflow](.github/workflows/release.yml)):
 
 ```sh
 npm version minor      # or patch / major: bumps package.json and creates the tag
 git push --follow-tags
 ```
 
-The workflow checks that the tag matches `package.json`, runs the tests, publishes with provenance and creates a GitHub release. A pre-release tag such as `v0.3.0-beta.1` publishes under the `next` dist-tag, so `npm install calx-lang` keeps getting the latest stable version.
+The workflow checks that the tag matches `package.json`, runs the tests, stages the package on npm with provenance and creates a GitHub release. The new version goes live only when a maintainer approves it on npmjs.com (or runs `npm stage list`, then `npm stage approve <stage-id>`), so a release always needs a person with two-factor authentication. A pre-release tag such as `v0.3.0-beta.1` publishes under the `next` dist-tag, so `npm install calx-lang` keeps getting the latest stable version.
 
 ## License
 

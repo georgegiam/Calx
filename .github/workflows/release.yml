@@ -1,6 +1,7 @@
 name: Release
 
-# Publishes to npm when a version tag is pushed, e.g. v0.3.0.
+# Stages a new npm version when a version tag is pushed, e.g. v0.3.0.
+# It goes live once a maintainer approves it on npmjs.com.
 # Tags with a pre-release part (v0.3.0-beta.1) publish under the "next" dist-tag.
 
 on:
@@ -43,13 +44,16 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-      - name: Publish to npm
+      # Staged: the version goes live only after a maintainer approves it
+      # on npmjs.com or with `npm stage approve <stage-id>`.
+      - name: Stage on npm
         run: |
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            npm publish --provenance --access public --tag next
+            npm stage publish --provenance --access public --tag next
           else
-            npm publish --provenance --access public
+            npm stage publish --provenance --access public
           fi
+          echo "::notice::$GITHUB_REF_NAME is staged on npm. Approve it on npmjs.com to publish it."
 
       - name: Create the GitHub release
         env:
