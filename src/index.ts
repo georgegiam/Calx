@@ -33,7 +33,20 @@ export { colourHex, COLOURS, HUES, isPlain, mergeStyles, styleText } from './sty
 // For tools that work on the syntax tree, such as editors and exporters:
 // the tree's types, what `analyse` finds, and `evaluate` on its own.
 export type * from './ast.ts'
-export { columnId, isTableCall, refId, tableArgument, type Analysis, type NameInfo, type NameTable, type Ref } from './checker.ts'
+export {
+  callTableArgument,
+  columnId,
+  groupSource,
+  isTableCall,
+  refId,
+  tableArgument,
+  type Analysis,
+  type GroupCalls,
+  type NameInfo,
+  type NameTable,
+  type Ref,
+  type TableArgument,
+} from './checker.ts'
 export { evaluate, type Evaluation } from './evaluator.ts'
 export { dateParts } from './lexer.ts'
 

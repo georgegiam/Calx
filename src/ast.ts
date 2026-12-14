@@ -93,14 +93,29 @@ export interface TableColumn {
   link?: { table: NameExpr; column: NameExpr }
 }
 
+/** `= group expenses by category` after a table's name (v2 design §5 "Group tables"). */
+export interface GroupBy {
+  /** The table whose rows are grouped. */
+  table: NameExpr
+  /** The column of that table that gives each row its group. */
+  by: NameExpr
+  span: Span
+}
+
 /** A `table name:` section (v2 design §3, §4). */
 export interface TableDef {
   kind: 'table'
   name: string
   nameSpan: Span
-  /** The header line: the typed columns, in order. */
+  /**
+   * The header line: the typed columns, in order. For a group table, just
+   * the group column, named after the column it groups by.
+   */
   columns: TableColumn[]
+  /** Empty for a group table: its rows come from the table it groups. */
   rows: TableRow[]
+  /** Set for `table name = group t by column:`, one row per distinct value. */
+  group?: GroupBy
   /** `name = expression` lines: calculated columns, in source order. */
   calculated: Definition[]
 }

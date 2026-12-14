@@ -8,7 +8,7 @@
 // once here, and the evaluator uses the result (`refs`), so both always agree
 // on what a name means.
 
-import type { CellLiteral, Check, Definition, Expr, FormatRule, NameExpr, Program, Span, TableDef, TableRefExpr } from './ast.ts'
+import type { CallExpr, CellLiteral, Check, Definition, Expr, FormatRule, NameExpr, Program, Span, TableDef, TableRefExpr } from './ast.ts'
 import { arityMessage, FUNCTION_NAMES, lookupFunction } from './functions.ts'
 import { closestName } from './suggest.ts'
 import type { Currency, Diagnostic, Severity, Unit } from './types.ts'
@@ -20,8 +20,14 @@ export type NameInfo =
 
 export type NameTable = Map<string, NameInfo>
 
-/** A column of a table: typed in the rows, or calculated by a `name = …` line. */
-export type ColumnInfo = { kind: 'typed'; index: number; span: Span } | { kind: 'calc'; definition: Definition }
+/**
+ * A column of a table: typed in the rows, calculated by a `name = …` line, or
+ * the group column of a group table (one value per group).
+ */
+export type ColumnInfo =
+  | { kind: 'typed'; index: number; span: Span }
+  | { kind: 'calc'; definition: Definition }
+  | { kind: 'group'; span: Span }
 
 /** The columns of every table, by table name, then column name. */
 export type ColumnTable = Map<string, Map<string, ColumnInfo>>
@@ -38,19 +44,45 @@ export const refId = (ref: Ref): string => (ref.kind === 'global' ? ref.name : c
 /** Functions that can work on a whole column or a whole table (v2 design §5). */
 export const AGGREGATES = new Set(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT'])
 
+/** What an aggregate works on: a table, maybe one of its columns, maybe only some rows. */
+export type TableArgument = Pick<TableRefExpr, 'table' | 'column' | 'where' | 'span'>
+
+/**
+ * Aggregates in a group table written with the source table left out, like
+ * `SUM(cost)`, `SUM(cost where paid)` or `COUNT()`, with the table argument
+ * they stand for (v2 design §5 "Group tables").
+ */
+export type GroupCalls = Map<CallExpr, TableArgument>
+
 /**
  * The table an aggregate's argument names, if it names one: `expenses.amount`,
  * `expenses where …`, or a bare table name as in `COUNT(expenses)`.
  */
-export function tableArgument(expr: Expr, names: NameTable): Pick<TableRefExpr, 'table' | 'column' | 'where' | 'span'> | undefined {
+export function tableArgument(expr: Expr, names: NameTable): TableArgument | undefined {
   if (expr.kind === 'tableref') return expr
   if (expr.kind === 'name' && names.get(expr.name)?.kind === 'table') return { table: expr, span: expr.span }
   return undefined
 }
 
 /** True when a call works on a table rather than on single values. */
-export function isTableCall(expr: Expr & { kind: 'call' }, names: NameTable): boolean {
+export function isTableCall(expr: Expr & { kind: 'call' }, names: NameTable, groupCalls?: GroupCalls): boolean {
+  if (groupCalls?.has(expr)) return true
   return AGGREGATES.has(expr.name) && expr.args.length === 1 && tableArgument(expr.args[0], names) !== undefined
+}
+
+/** The table a call works on, if it works on one (see `isTableCall`). */
+export function callTableArgument(expr: Expr & { kind: 'call' }, names: NameTable, groupCalls?: GroupCalls): TableArgument | undefined {
+  const grouped = groupCalls?.get(expr)
+  if (grouped) return grouped
+  return isTableCall(expr, names) ? tableArgument(expr.args[0], names) : undefined
+}
+
+/** The table a group table groups, if `table` is a group table whose header checked out. */
+export function groupSource(table: string, names: NameTable, columns: ColumnTable): string | undefined {
+  const info = names.get(table)
+  if (info?.kind !== 'table' || !info.table.group) return undefined
+  const source = info.table.group.table.name
+  return source !== table && columns.has(source) ? source : undefined
 }
 
 /** Everything the checker works out, for the evaluator to use. */
@@ -70,6 +102,8 @@ export interface Analysis {
   dateExprs: Set<Expr>
   /** The model uses `TODAY()`, so its results depend on the day. */
   usesToday: boolean
+  /** Aggregates in group tables written without their table, like `SUM(cost)` or `COUNT()`. */
+  groupCalls: GroupCalls
 }
 
 export function analyse(program: Program): Analysis {
@@ -92,6 +126,7 @@ export function analyse(program: Program): Analysis {
     units: united.units,
     dateExprs: united.dateExprs,
     usesToday: named.usesToday,
+    groupCalls: named.groupCalls,
   }
 }
 
@@ -127,6 +162,7 @@ export interface NamesResult {
   columns: ColumnTable
   refs: RefTable
   usesToday: boolean
+  groupCalls: GroupCalls
 }
 
 /** The tables that take part: for a name used twice, only the first. */
@@ -181,7 +217,13 @@ export function checkNames(program: Program): NamesResult {
       }
       own.set(name, info)
     }
-    table.columns.forEach((column, index) => add(column.name, column.span, { kind: 'typed', index, span: column.span }))
+    if (table.group) {
+      // The group column is named after the column it groups by, which is a
+      // column name already: no clash with model-wide names is possible.
+      own.set(table.columns[0].name, { kind: 'group', span: table.columns[0].span })
+    } else {
+      table.columns.forEach((column, index) => add(column.name, column.span, { kind: 'typed', index, span: column.span }))
+    }
     for (const definition of table.calculated) add(definition.name, definition.nameSpan, { kind: 'calc', definition })
     columns.set(table.name, own)
   }
@@ -190,6 +232,58 @@ export function checkNames(program: Program): NamesResult {
   const refs: RefTable = new Map()
   const used = new Set<string>()
   let usesToday = false
+  const groupCalls: GroupCalls = new Map()
+
+  // Group tables: `group expenses by category` must name a table and one of
+  // its columns. A group table whose header fails here has no source, and its
+  // columns are checked as if it were a plain table.
+  const badGroups = new Set<string>()
+  for (const table of tables) {
+    if (!table.group) continue
+    const { table: source, by } = table.group
+    const info = names.get(source.name)
+    const fail = (span: Span, message: string): void => {
+      report(span, message)
+      badGroups.add(table.name)
+    }
+    if (info?.kind !== 'table') {
+      if (info) {
+        fail(source.span, `\`${source.name}\` is ${KIND_NOUN[info.kind]}, not a table.`)
+      } else {
+        const suggestion = closestName(source.name, tableNames.filter((t) => t !== table.name))
+        const hint = suggestion === undefined ? '' : ` Did you mean \`${suggestion}\`?`
+        fail(source.span, `I don't know the table \`${source.name}\`.${hint}`)
+      }
+      continue
+    }
+    if (source.name === table.name) {
+      fail(source.span, `\`${table.name}\` can't group its own rows. Name the table whose rows are grouped, like \`group expenses by ${by.name}\`.`)
+      continue
+    }
+    used.add(source.name)
+    const own = columns.get(source.name)
+    if (!own) continue // a second table with the same name, already reported
+    if (!own.has(by.name)) {
+      const suggestion = closestName(by.name, [...own.keys()])
+      const hint = suggestion === undefined ? '' : ` Did you mean \`${suggestion}\`?`
+      fail(by.span, `The table \`${source.name}\` has no column called \`${by.name}\`.${hint}`)
+      continue
+    }
+    refs.set(by, { kind: 'column', table: source.name, column: by.name })
+    // Inside a group, bare names can mean the source's columns, so a
+    // calculated column can't take the name of one of them.
+    for (const definition of table.calculated) {
+      if (own.has(definition.name)) {
+        report(
+          definition.nameSpan,
+          `\`${definition.name}\` is already a column of \`${source.name}\`, which \`${table.name}\` groups, so it isn't clear which one \`${definition.name}\` would mean. Use another name, like \`total_${definition.name}\`.`,
+        )
+      }
+    }
+  }
+  /** The table a group table groups, for a group table whose header checked out. */
+  const sourceOf = (table: string | undefined): string | undefined =>
+    table === undefined || badGroups.has(table) ? undefined : groupSource(table, names, columns)
 
   // Linked columns: `product from products.name` must name a typed column.
   for (const table of tables) {
@@ -217,10 +311,11 @@ export function checkNames(program: Program): NamesResult {
         report(targetColumn.span, `The table \`${target.name}\` has no column called \`${targetColumn.name}\`.${hint}`)
         continue
       }
-      if (linked.kind === 'calc') {
+      if (linked.kind !== 'typed') {
+        const what = linked.kind === 'calc' ? 'a calculated column' : `the group column of \`${target.name}\``
         report(
           targetColumn.span,
-          `\`${target.name}.${targetColumn.name}\` is a calculated column. A link needs a column whose values are typed in the rows.`,
+          `\`${target.name}.${targetColumn.name}\` is ${what}. A link needs a column whose values are typed in the rows.`,
         )
         continue
       }
@@ -241,7 +336,11 @@ export function checkNames(program: Program): NamesResult {
   /** Resolves `name` in `context`, reporting it if it isn't known. */
   const resolve = (name: NameExpr, context: Context): Ref | undefined => {
     const inner = context.where !== undefined && columns.get(context.where)?.has(name.name) === true
-    const outer = context.table !== undefined && columns.get(context.table)?.has(name.name) === true
+    let outer = context.table !== undefined && columns.get(context.table)?.has(name.name) === true
+    // In a `where` over the rows of a group, the source's column is meant:
+    // the group column holds the same value as the column it groups by, and
+    // a calculated column with a source column's name is reported already.
+    if (inner && outer && sourceOf(context.table) === context.where) outer = false
     if (inner && outer && context.where !== context.table) {
       report(
         name.span,
@@ -256,6 +355,14 @@ export function checkNames(program: Program): NamesResult {
       ref = { kind: 'global', name: name.name }
       used.add(name.name)
     } else {
+      const source = context.where === undefined ? sourceOf(context.table) : undefined
+      if (source !== undefined && columns.get(source)!.has(name.name)) {
+        report(
+          name.span,
+          `\`${name.name}\` is a column of \`${source}\`, and \`${context.table}\` has one row for each \`${columns.get(context.table!)!.keys().next().value}\`. Add up its values with \`SUM\`, \`AVERAGE\`, \`MIN\` or \`MAX\`, like \`SUM(${name.name})\`.`,
+        )
+        return undefined
+      }
       const visible = [
         ...names.keys(),
         ...(hasTimeline ? ['month_number'] : []),
@@ -442,6 +549,12 @@ export function checkNames(program: Program): NamesResult {
         return
       }
       case 'call': {
+        const grouped = groupArgument(expr, context)
+        if (grouped) {
+          groupCalls.set(expr, grouped)
+          visitTableRef(grouped, expr.name, context)
+          return
+        }
         const tableArgs = expr.args.filter((arg) => tableArgument(arg, names) !== undefined)
         if (AGGREGATES.has(expr.name) && tableArgs.length > 0) {
           if (expr.args.length !== 1) {
@@ -481,8 +594,32 @@ export function checkNames(program: Program): NamesResult {
     }
   }
 
+  /**
+   * In a group table (or a row check or `format:` line on one), the source
+   * table can be left out of an aggregate: `SUM(cost)`, `SUM(cost where
+   * paid)` and `COUNT()` work on this group's rows.
+   */
+  function groupArgument(expr: CallExpr, context: Context): TableArgument | undefined {
+    if (!AGGREGATES.has(expr.name) || context.where !== undefined) return undefined
+    const source = sourceOf(context.table)
+    if (source === undefined) return undefined
+    const sourceColumns = columns.get(source)!
+    const table: NameExpr = { kind: 'name', name: source, span: expr.nameSpan }
+    if (expr.args.length === 0) return expr.name === 'COUNT' ? { table, span: expr.span } : undefined
+    if (expr.args.length !== 1) return undefined
+    const [arg] = expr.args
+    const isSourceColumn = (name: NameExpr): boolean => !names.has(name.name) && sourceColumns.has(name.name)
+    if (arg.kind === 'name' && isSourceColumn(arg)) return { table, column: arg, span: arg.span }
+    if (arg.kind === 'tableref' && !arg.column && isSourceColumn(arg.table)) {
+      return { table, column: arg.table, ...(arg.where && { where: arg.where }), span: arg.span }
+    }
+    return undefined
+  }
+
   for (const definition of program.inputs) visit(definition.value, { place: 'input' })
   for (const table of tables) {
+    // A group table whose header failed can't say what its columns' names mean.
+    if (badGroups.has(table.name)) continue
     for (const definition of table.calculated) visit(definition.value, { place: 'column', table: table.name })
   }
   for (const definition of program.summary) visit(definition.value, { place: 'summary' })
@@ -540,7 +677,7 @@ export function checkNames(program: Program): NamesResult {
     }
   }
 
-  return { diagnostics, names, columns, refs, usesToday }
+  return { diagnostics, names, columns, refs, usesToday, groupCalls }
 }
 
 /** The order to work values out in: everything a value uses comes before it. Ids as in `Analysis.units`. */
@@ -558,6 +695,8 @@ interface OrderNode {
   display: string
   span: Span
   value: Expr
+  /** Ids it uses besides those in `value`. */
+  uses?: string[]
 }
 
 /** The definition behind an id from `Analysis.units`: a calculated column or a model-wide value. */
@@ -579,8 +718,16 @@ export function definitionOf(id: string, names: NameTable, columns: ColumnTable)
  * come back unsorted.
  */
 export function checkOrder(program: Program, named: NamesResult): CalculationOrder & { diagnostics: Diagnostic[] } {
-  const { names, columns, refs } = named
+  const { names, columns, refs, groupCalls } = named
   const diagnostics: Diagnostic[] = []
+  // A group table's rows come from the values of its group column, so
+  // everything that reads its rows waits for that column (v2 design §5
+  // "Group tables"). The column itself waits for the column it groups by.
+  const groupKeys = new Map<string, string>()
+  for (const table of firstTables(program, names)) {
+    if (table.group && refs.has(table.group.by)) groupKeys.set(table.name, columnId(table.name, table.columns[0].name))
+  }
+  const deps: Dependencies = { refs, names, groupCalls, groupKeys }
   const firsts = (definitions: Definition[]): OrderNode[] =>
     definitions
       .filter((d) => definitionOf(d.name, names, columns) === d)
@@ -588,17 +735,31 @@ export function checkOrder(program: Program, named: NamesResult): CalculationOrd
 
   const columnNodes: OrderNode[] = []
   for (const table of firstTables(program, names)) {
+    const key = groupKeys.get(table.name)
+    if (key !== undefined) {
+      const by = table.group!.by
+      columnNodes.push({ id: key, display: `${table.name}.${by.name}`, span: by.span, value: by })
+    }
     for (const definition of table.calculated) {
       const id = columnId(table.name, definition.name)
       if (definitionOf(id, names, columns) !== definition) continue
-      columnNodes.push({ id, display: definition.name, span: definition.nameSpan, value: definition.value })
+      columnNodes.push({ id, display: definition.name, span: definition.nameSpan, value: definition.value, ...(key && { uses: [key] }) })
     }
   }
 
-  const inputOrder = orderGroup(firsts(program.inputs), refs, names, diagnostics, false)
-  const staticOrder = orderGroup([...firsts(program.summary), ...columnNodes], refs, names, diagnostics, true)
-  const monthlyOrder = orderGroup(firsts(program.monthly), refs, names, diagnostics, true)
+  const inputOrder = orderGroup(firsts(program.inputs), deps, diagnostics, false)
+  const staticOrder = orderGroup([...firsts(program.summary), ...columnNodes], deps, diagnostics, true)
+  const monthlyOrder = orderGroup(firsts(program.monthly), deps, diagnostics, true)
   return { diagnostics, inputOrder, staticOrder, monthlyOrder }
+}
+
+/** What `collectDependencies` needs to know. */
+interface Dependencies {
+  refs: RefTable
+  names: NameTable
+  groupCalls: GroupCalls
+  /** The id of each group table's group column, by table name. */
+  groupKeys: Map<string, string>
 }
 
 /**
@@ -606,14 +767,18 @@ export function checkOrder(program: Program, named: NamesResult): CalculationOrd
  * (same month, same row). `previous(x, …)` looks at last month or the row
  * above, so only its start value counts.
  */
-function collectDependencies(expr: Expr, refs: RefTable, names: NameTable, members: Set<string>, out: Set<string>): void {
-  const walk = (e: Expr): void => collectDependencies(e, refs, names, members, out)
+function collectDependencies(expr: Expr, deps: Dependencies, members: Set<string>, out: Set<string>): void {
+  const { refs, names, groupCalls, groupKeys } = deps
+  const walk = (e: Expr): void => collectDependencies(e, deps, members, out)
+  const addId = (id: string | undefined): void => {
+    if (id !== undefined && members.has(id)) out.add(id)
+  }
   const addRef = (name: NameExpr): void => {
     const ref = refs.get(name)
-    if (!ref) return
-    const id = refId(ref)
-    if (members.has(id)) out.add(id)
+    if (ref) addId(refId(ref))
   }
+  /** Reading the rows of a group table needs its groups. */
+  const addRows = (table: NameExpr): void => addId(groupKeys.get(table.name))
   switch (expr.kind) {
     case 'number':
     case 'money':
@@ -632,16 +797,27 @@ function collectDependencies(expr: Expr, refs: RefTable, names: NameTable, membe
       if (expr.start) walk(expr.start)
       return
     case 'tableref':
+      addRows(expr.table)
       if (expr.column) addRef(expr.column)
       if (expr.where) walk(expr.where)
       return
-    case 'call':
+    case 'call': {
+      const grouped = groupCalls.get(expr)
+      if (grouped) {
+        if (grouped.column) addRef(grouped.column)
+        if (grouped.where) walk(grouped.where)
+        return
+      }
       for (const arg of expr.args) {
         const ref = tableArgument(arg, names)
-        if (ref && ref !== arg) continue // a bare table name: nothing to depend on
+        if (ref && ref !== arg) {
+          addRows(ref.table) // a bare table name: only its rows
+          continue
+        }
         walk(arg)
       }
       return
+    }
     case 'unary':
       walk(expr.operand)
       return
@@ -656,8 +832,7 @@ function collectDependencies(expr: Expr, refs: RefTable, names: NameTable, membe
 
 function orderGroup(
   members: OrderNode[],
-  refs: RefTable,
-  names: NameTable,
+  deps: Dependencies,
   diagnostics: Diagnostic[],
   previousHint: boolean,
 ): string[] {
@@ -670,7 +845,8 @@ function orderGroup(
   const edges = new Map<string, string[]>()
   for (const member of members) {
     const uses = new Set<string>()
-    collectDependencies(member.value, refs, names, ids, uses)
+    collectDependencies(member.value, deps, ids, uses)
+    for (const id of member.uses ?? []) if (ids.has(id)) uses.add(id)
     edges.set(member.id, [...uses].sort(bySource))
   }
 
@@ -951,6 +1127,7 @@ function cellsNoun(u: Unit): string {
 function checkColumnUnits(tables: TableDef[], report: (span: Span, message: string) => void): Map<string, Unit> {
   const units = new Map<string, Unit>()
   for (const table of tables) {
+    if (table.group) continue // its group column takes the unit of the column it groups by
     table.columns.forEach((column, index) => {
       const cells = table.rows
         .map((row, r) => ({ cell: row.cells[index], row: r + 1, unit: cellUnit(row.cells[index].value) }))
@@ -1095,7 +1272,7 @@ function unitPass(
   diagnostics: Diagnostic[] | undefined,
   dateExprs: Set<Expr>,
 ): UnitTable {
-  const { names, columns, refs } = named
+  const { names, columns, refs, groupCalls } = named
   const units: UnitTable = new Map(columnUnits)
   let failed = false
   const report = (span: Span, message: string): void => {
@@ -1366,15 +1543,14 @@ function unitPass(
     }
   }
 
-  const inferTableCall = (name: string, arg: Expr): Inferred => {
-    const ref = tableArgument(arg, names)!
+  const inferTableCall = (name: string, ref: TableArgument): Inferred => {
     if (ref.where) checkWhere(ref.where)
     if (name === 'COUNT') return NUMBER
     if (!ref.column) return UNKNOWN
     const u = unitOfRef(ref.column)
     const datesOk = name === 'MIN' || name === 'MAX'
     if (u.kind === 'bool' || u.kind === 'text' || (u.kind === 'date' && !datesOk)) {
-      report(arg.span, `\`${name}\` works with money or plain numbers, but \`${ref.table.name}.${ref.column.name}\` is ${unitComplement(u)}.`)
+      report(ref.span, `\`${name}\` works with money or plain numbers, but \`${ref.table.name}.${ref.column.name}\` is ${unitComplement(u)}.`)
       return UNKNOWN
     }
     return u
@@ -1382,7 +1558,8 @@ function unitPass(
 
   const inferCall = (expr: Extract<Expr, { kind: 'call' }>): Inferred => {
     const { name, args } = expr
-    if (isTableCall(expr, names)) return inferTableCall(name, args[0])
+    const table = callTableArgument(expr, names, groupCalls)
+    if (table) return inferTableCall(name, table)
     const argUnits = args.map(infer)
     const fn = lookupFunction(name)
     // Unknown functions, wrong counts and COUNT without a table are reported by `checkNames`.
@@ -1468,7 +1645,14 @@ function unitPass(
   }
 
   for (const id of [...order.inputOrder, ...order.staticOrder, ...order.monthlyOrder]) {
-    units.set(id, inferDefinition(definitionOf(id, names, columns)!))
+    const definition = definitionOf(id, names, columns)
+    // Otherwise the group column of a group table: the unit of the column it groups by.
+    if (definition) {
+      units.set(id, inferDefinition(definition))
+    } else {
+      const u = unitOfRef(groupByOf(id))
+      units.set(id, isUnit(u) ? u : undefined)
+    }
   }
   // Duplicates aren't in the order; check their lines all the same.
   const isFirst = (definition: Definition, id: string): boolean => definitionOf(id, names, columns) === definition
@@ -1489,6 +1673,13 @@ function unitPass(
     }
   }
   return units
+
+  /** The `by` column of the group table whose group column is `id`. */
+  function groupByOf(id: string): NameExpr {
+    const info = names.get(id.slice(0, id.indexOf('.')))
+    if (info?.kind !== 'table' || !info.table.group) throw new Error(`${id} has no definition.`)
+    return info.table.group.by
+  }
 
   function checkStatement(statement: Check): void {
     const u = infer(statement.condition)

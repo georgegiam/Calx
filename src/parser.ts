@@ -14,6 +14,7 @@ import type {
   Definition,
   Expr,
   FormatRule,
+  GroupBy,
   NameExpr,
   Program,
   Span,
@@ -234,12 +235,23 @@ export function parse(source: string): ParseOutput {
         const reserved = reservedWordMessage(t.name)
         if (reserved !== undefined) report(nameSpan, reserved)
         const created: TableDef = { kind: 'table', name: t.name, nameSpan, columns: [], rows: [], calculated: [] }
-        const columns = attempt(() => parseTableColumns(line.slice(1), created, first))
-        // A table whose columns have a problem can't read its rows: skip them.
-        if (columns) {
-          created.columns = columns
-          table = created
-          tables.push(created)
+        if (line[1]?.kind === 'eq') {
+          // `table by_category = group expenses by category:` (v2 design §5 "Group tables").
+          const group = attempt(() => parseGroupHeader(line.slice(1), t.name))
+          if (group) {
+            created.group = group
+            created.columns = [{ name: group.by.name, span: group.by.span }]
+            table = created
+            tables.push(created)
+          }
+        } else {
+          const columns = attempt(() => parseTableColumns(line.slice(1), created, first))
+          // A table whose columns have a problem can't read its rows: skip them.
+          if (columns) {
+            created.columns = columns
+            table = created
+            tables.push(created)
+          }
         }
       }
       seen.add(name)
@@ -264,6 +276,13 @@ export function parse(source: string): ParseOutput {
       if (!table) continue // its first line had a problem, already reported
       const current = table
       if (isRowLine(line)) {
+        if (current.group) {
+          report(
+            lineSpan(line),
+            `The rows of \`${current.name}\` come from \`${current.group.table.name}\`, one for each \`${current.group.by.name}\`, so it can't have \`row(…)\` lines. Add rows to \`${current.group.table.name}\` instead.`,
+          )
+          continue
+        }
         attempt(() => current.rows.push(parseTableRow(line, current, sourceLines)))
         continue
       }
@@ -357,6 +376,32 @@ function parseTableColumns(tokens: Token[], table: TableDef, header: Token): Tab
     columns.push({ name: written, span, ...(link && { link }) })
   }
   return columns
+}
+
+/**
+ * `= group expenses by category:` after `table by_category` (v2 design §5
+ * "Group tables"). `group` and `by` are only special here, so they stay
+ * usable as names everywhere else.
+ */
+function parseGroupHeader(tokens: Token[], name: string): GroupBy {
+  const example = `\`table ${name} = group expenses by category:\``
+  const [eq, group, source, by, column, colon, ...extra] = tokens
+  const isWord = (token: Token | undefined, word: string): boolean => token?.kind === 'name' && token.text.toLowerCase() === word
+  const fail = (token: Token | undefined, message: string): never => {
+    throw new LineError(spanOf(token ?? tokens.at(-1)!), message)
+  }
+  if (!isWord(group, 'group')) fail(group ?? eq, `After \`=\` goes \`group\`, a table and the column to group by, like ${example}.`)
+  if (source?.kind !== 'name') fail(source ?? group, `After \`group\` goes the name of the table whose rows are grouped, like ${example}.`)
+  if (!isWord(by, 'by')) fail(by ?? source, `After the table's name goes \`by\` and a column, like ${example}.`)
+  if (column?.kind !== 'name') fail(column ?? by, `After \`by\` goes the column to group by, like ${example}.`)
+  if (colon?.kind === 'comma') fail(colon, 'A table can be grouped by only one column for now.')
+  if (colon?.kind !== 'colon') fail(colon ?? column, `End the table's first line with \`:\`, like ${example}.`)
+  if (extra.length > 0) throw new LineError(join(spanOf(extra[0]), spanOf(extra.at(-1)!)), 'Start a new line after `:`.')
+  return {
+    table: { kind: 'name', name: source!.text, span: spanOf(source!) },
+    by: { kind: 'name', name: column!.text, span: spanOf(column!) },
+    span: join(spanOf(eq), spanOf(colon!)),
+  }
 }
 
 /**
